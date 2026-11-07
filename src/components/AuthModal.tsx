@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfile } from '../types';
+import { apiRegister, apiLogin } from '../services/api';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -33,8 +34,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Status
   const [errorMessage, setErrorMessage] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setSuccessNotice('');
@@ -54,22 +56,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    const derivedName = mode === 'signup'
-      ? name.trim()
-      : email.split('@')[0]
-          .split(/[._-]/)
-          .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-          .join(' ') || 'Cherished Client';
-
-    const user: UserProfile = {
-      name: derivedName,
-      email: email.trim(),
-      role: 'Bride',
-      weddingDate: 'October 2026',
-    };
-
-    onLoginSuccess(user);
-    onClose();
+    setIsLoading(true);
+    try {
+      if (mode === 'signup') {
+        const result = await apiRegister({
+          email: email.trim(),
+          password,
+          name: name.trim(),
+        });
+        onLoginSuccess(result.user);
+        onClose();
+      } else {
+        const result = await apiLogin(email.trim(), password);
+        onLoginSuccess(result.user);
+        onClose();
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Authentication failed. Please check your credentials.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleForgotPassword = (e: React.MouseEvent) => {

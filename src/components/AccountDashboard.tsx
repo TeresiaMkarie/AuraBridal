@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { UserProfile } from '../types';
+import { ALL_VENDORS, VendorItem } from '../data/vendors';
+import { VendorProfilePage } from './VendorProfilePage';
 
 interface AccountDashboardProps {
   user: UserProfile;
@@ -17,120 +19,6 @@ interface GuestRSVP {
   status: 'Attending' | 'Awaiting' | 'Declined';
 }
 
-const ALL_VENDORS = [
-  // Page 1 (matches Screenshot 33 exact labels)
-  {
-    id: 'v1',
-    name: 'Bella Flora Studio',
-    category: 'Photography',
-    price: '$3,500 - $8,000',
-    location: 'San Francisco, CA',
-    match: '98% match',
-    image: '/images/real-wedding-paris.jpg',
-  },
-  {
-    id: 'v2',
-    name: 'Bella Flora Studio',
-    category: 'Videography',
-    price: '$3,500 - $8,000',
-    location: 'San Francisco, CA',
-    match: '98% match',
-    image: '/images/real-wedding-ravello.jpg',
-  },
-  {
-    id: 'v3',
-    name: 'Bella Flora Studio',
-    category: 'Floral Design',
-    price: '$3,500 - $8,000',
-    location: 'San Francisco, CA',
-    match: '98% match',
-    image: '/images/bridal-gown-1.jpg',
-  },
-  {
-    id: 'v4',
-    name: 'Bella Flora Studio',
-    category: 'Catering',
-    price: '$3,500 - $8,000',
-    location: 'San Francisco, CA',
-    match: '98% match',
-    image: '/images/wedding-catering.jpg',
-  },
-  // Page 2
-  {
-    id: 'v5',
-    name: 'Karen Flagship Atelier',
-    category: 'Haute Couture Bridal',
-    price: '$4,200 - $12,000',
-    location: 'Karen Road, Karen, Nairobi',
-    match: '98% match',
-    image: '/images/gown-vivienne.jpg',
-  },
-  {
-    id: 'v6',
-    name: 'Westlands Styling Suite',
-    category: 'Bridal Footwear & Accessories',
-    price: '$800 - $2,500',
-    location: 'Rhapta Road, Westlands, Nairobi',
-    match: '96% match',
-    image: '/images/bridal-shoes-sandals.jpg',
-  },
-  {
-    id: 'v7',
-    name: 'Gigiri Private Suite',
-    category: 'Cathedral Veils & Fine Tulle',
-    price: '$650 - $1,800',
-    location: 'UN Crescent, Gigiri, Nairobi',
-    match: '95% match',
-    image: '/images/bridal-veil.jpg',
-  },
-  {
-    id: 'v8',
-    name: 'Mombasa Coastal Atelier',
-    category: 'Destination Weddings & Jewelry',
-    price: '$1,200 - $5,000',
-    location: 'Nyali, Mombasa, Kenya',
-    match: '94% match',
-    image: '/images/pearl-earrings.jpg',
-  },
-  // Page 3
-  {
-    id: 'v9',
-    name: 'Serena Garden Decor',
-    category: 'Ceremony Botanical Architecture',
-    price: '$2,800 - $7,500',
-    location: 'Nairobi Central, Kenya',
-    match: '97% match',
-    image: '/images/bridal-gown-2.jpg',
-  },
-  {
-    id: 'v10',
-    name: 'Lumière Fine Strings',
-    category: 'Acoustic & String Quartet',
-    price: '$1,500 - $4,200',
-    location: 'Lavington, Nairobi',
-    match: '96% match',
-    image: '/images/bridal-gown-3.jpg',
-  },
-  {
-    id: 'v11',
-    name: 'Maison du Champagne',
-    category: 'Private Sommelier & Bar Service',
-    price: '$2,200 - $6,000',
-    location: 'Karen, Nairobi',
-    match: '95% match',
-    image: '/images/bridal-clutch.jpg',
-  },
-  {
-    id: 'v12',
-    name: 'Heirloom Fine Pearls',
-    category: 'Custom Bridal Adornments',
-    price: '$950 - $3,800',
-    location: 'Westlands, Nairobi',
-    match: '93% match',
-    image: '/images/jewelry-set.jpg',
-  },
-];
-
 export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   user,
   onBackToStore,
@@ -140,6 +28,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'vendors' | 'booking' | 'budget' | 'schedule' | 'messages' | 'setting' | 'profile' | 'invitations'>('dashboard');
   const [vendorPage, setVendorPage] = useState<number>(1);
+  const [selectedVendor, setSelectedVendor] = useState<VendorItem | null>(null);
   const [invitationSubTab, setInvitationSubTab] = useState<'all' | 'shower' | 'wedding' | 'rsvp'>('all');
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
@@ -252,6 +141,11 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     return ALL_VENDORS.slice(start, start + 4);
   }, [vendorPage]);
 
+  const handleSelectTab = (tab: typeof activeTab) => {
+    setActiveTab(tab);
+    setSelectedVendor(null);
+  };
+
   return (
     <div className="dash-container">
       {/* LEFT SIDEBAR (matches Screenshot 33) */}
@@ -264,8 +158,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
         <div className="dash-menu-kicker">MAIN MENU</div>
         <nav className="dash-nav-list">
           <button
-            className={`dash-nav-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setActiveTab('dashboard')}
+            className={`dash-nav-btn ${activeTab === 'dashboard' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('dashboard')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -277,8 +171,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'vendors' ? 'active' : ''}`}
-            onClick={() => setActiveTab('vendors')}
+            className={`dash-nav-btn ${activeTab === 'vendors' || selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('vendors')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
@@ -289,8 +183,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'booking' ? 'active' : ''}`}
-            onClick={() => setActiveTab('booking')}
+            className={`dash-nav-btn ${activeTab === 'booking' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('booking')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="12" cy="12" r="10" />
@@ -300,8 +194,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'budget' ? 'active' : ''}`}
-            onClick={() => setActiveTab('budget')}
+            className={`dash-nav-btn ${activeTab === 'budget' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('budget')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="2" y="5" width="20" height="14" rx="2" />
@@ -311,8 +205,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'schedule' ? 'active' : ''}`}
-            onClick={() => setActiveTab('schedule')}
+            className={`dash-nav-btn ${activeTab === 'schedule' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('schedule')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
@@ -324,8 +218,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'messages' ? 'active' : ''}`}
-            onClick={() => setActiveTab('messages')}
+            className={`dash-nav-btn ${activeTab === 'messages' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('messages')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -334,8 +228,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'setting' ? 'active' : ''}`}
-            onClick={() => setActiveTab('setting')}
+            className={`dash-nav-btn ${activeTab === 'setting' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('setting')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="12" cy="12" r="3" />
@@ -345,8 +239,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'profile' ? 'active' : ''}`}
-            onClick={() => setActiveTab('profile')}
+            className={`dash-nav-btn ${activeTab === 'profile' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('profile')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
@@ -370,8 +264,25 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 
       {/* MAIN CONTENT AREA */}
       <main className="dash-main">
-        {/* Top Header Bar */}
-        <header className="dash-header">
+        {selectedVendor ? (
+          <VendorProfilePage
+            vendor={selectedVendor}
+            onBack={() => setSelectedVendor(null)}
+            onMessage={(vendorName) => {
+              setSelectedVendor(null);
+              setActiveTab('messages');
+              setCopyFeedback(`Connected with ${vendorName} in your concierge messages!`);
+              setTimeout(() => setCopyFeedback(null), 3000);
+            }}
+            onBook={() => {
+              setSelectedVendor(null);
+              onOpenBooking();
+            }}
+          />
+        ) : (
+          <>
+            {/* Top Header Bar */}
+            <header className="dash-header">
           <div>
             <h1 className="dash-welcome">Welcome back, {firstName}</h1>
             <div className="dash-progress-wrap">
@@ -701,7 +612,11 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                       <h3 className="dash-vendor-name">{vendor.name}</h3>
                       <div className="dash-vendor-type">{vendor.category}</div>
                       <div className="dash-vendor-price">{vendor.price} &bull; {vendor.location}</div>
-                      <button className="dash-gold-btn btn-full" onClick={onOpenBooking}>
+                      <button
+                        type="button"
+                        className="dash-gold-btn btn-full"
+                        onClick={() => setSelectedVendor(vendor)}
+                      >
                         View Profile
                       </button>
                     </div>
@@ -939,7 +854,11 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                     <h3 className="dash-vendor-name">{v.name}</h3>
                     <div className="dash-vendor-type">{v.category}</div>
                     <div className="dash-vendor-price">{v.price} &bull; {v.location}</div>
-                    <button className="dash-gold-btn btn-full" onClick={onOpenBooking}>
+                    <button
+                      type="button"
+                      className="dash-gold-btn btn-full"
+                      onClick={() => setSelectedVendor(v)}
+                    >
                       View Profile
                     </button>
                   </div>
@@ -1300,6 +1219,8 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
               </form>
             </div>
           </section>
+        )}
+          </>
         )}
       </main>
     </div>
