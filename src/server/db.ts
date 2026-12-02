@@ -89,6 +89,44 @@ export function initDatabase() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (thread_id) REFERENCES chat_threads(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS milestones (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      date_label TEXT NOT NULL,
+      title TEXT NOT NULL,
+      location TEXT DEFAULT 'Nairobi',
+      completed INTEGER DEFAULT 0,
+      category TEXT DEFAULT 'General',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_settings (
+      user_id TEXT PRIMARY KEY,
+      auto_sync_budget INTEGER DEFAULT 1,
+      auto_timeline INTEGER DEFAULT 1,
+      auto_rsvp_reminders INTEGER DEFAULT 1,
+      auto_concierge_replies INTEGER DEFAULT 1,
+      auto_store_sync INTEGER DEFAULT 1,
+      guest_capacity INTEGER DEFAULT 184,
+      booked_vendor_ids TEXT DEFAULT '["v1","v5","v9"]',
+      last_auto_run TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS bookings (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      salon TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      wedding_date TEXT NOT NULL,
+      notes TEXT,
+      status TEXT DEFAULT 'Confirmed',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Safe schema migrations for existing SQLite databases
@@ -142,6 +180,8 @@ export function initDatabase() {
     insertRsvp.run('7', defaultUserId, 'Marcus Otieno', 1, 'Wedding', 'Declined');
 
     seedDefaultBudgetItems(defaultUserId);
+    seedDefaultMilestones(defaultUserId);
+    ensureAutomationSettings(defaultUserId);
   }
 }
 
@@ -238,6 +278,8 @@ export function createUser(data: {
   );
 
   seedDefaultBudgetItems(id);
+  seedDefaultMilestones(id);
+  ensureAutomationSettings(id);
   return findUserById(id)!;
 }
 
@@ -739,5 +781,547 @@ export function deleteChatMessage(userId: string, threadId: string, msgId: strin
   db.prepare('DELETE FROM chat_messages WHERE id = ? AND thread_id = ?').run(msgId, threadId);
   return true;
 }
+
+// ================= FULL APP AUTOMATION ENGINE =================
+
+export interface DbMilestone {
+  id: string;
+  date: string;
+  title: string;
+  location: string;
+  completed: boolean;
+  category: string;
+}
+
+export interface DbAutomationSettings {
+  autoSyncBudget: boolean;
+  autoTimeline: boolean;
+  autoRsvpReminders: boolean;
+  autoConciergeReplies: boolean;
+  autoStoreSync: boolean;
+  guestCapacity: number;
+  bookedVendorIds: string[];
+  lastAutoRun: string | null;
+}
+
+function parseWeddingDateFlexible(raw?: string): Date | null {
+  if (!raw || !raw.trim()) return null;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) return parsed;
+  return null;
+}
+
+function formatShortDate(d: Date): string {
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function ensureAutomationSettings(userId: string): DbAutomationSettings {
+  let row = db.prepare('SELECT * FROM automation_settings WHERE user_id = ?').get(userId) as any;
+  if (!row) {
+    db.prepare(`
+      INSERT INTO automation_settings (
+        user_id, auto_sync_budget, auto_timeline, auto_rsvp_reminders,
+        auto_concierge_replies, auto_store_sync, guest_capacity, booked_vendor_ids
+      ) VALUES (?, 1, 1, 1, 1, 1, 184, '["v1","v5","v9"]')
+    `).run(userId);
+    row = db.prepare('SELECT * FROM automation_settings WHERE user_id = ?').get(userId) as any;
+  }
+  let bookedIds: string[] = ['v1', 'v5', 'v9'];
+  try {
+    const parsed = JSON.parse(row.booked_vendor_ids || '[]');
+    if (Array.isArray(parsed)) bookedIds = parsed;
+  } catch {}
+
+  return {
+    autoSyncBudget: Boolean(row.auto_sync_budget),
+    autoTimeline: Boolean(row.auto_timeline),
+    autoRsvpReminders: Boolean(row.auto_rsvp_reminders),
+    autoConciergeReplies: Boolean(row.auto_concierge_replies),
+    autoStoreSync: Boolean(row.auto_store_sync),
+    guestCapacity: Number(row.guest_capacity || 184),
+    bookedVendorIds: bookedIds,
+    lastAutoRun: row.last_auto_run || null,
+  };
+}
+
+export function updateAutomationSettings(
+  userId: string,
+  patch: Partial<DbAutomationSettings>
+): DbAutomationSettings {
+  const current = ensureAutomationSettings(userId);
+  const next: DbAutomationSettings = {
+    autoSyncBudget: patch.autoSyncBudget !== undefined ? patch.autoSyncBudget : current.autoSyncBudget,
+    autoTimeline: patch.autoTimeline !== undefined ? patch.autoTimeline : current.autoTimeline,
+    autoRsvpReminders: patch.autoRsvpReminders !== undefined ? patch.autoRsvpReminders : current.autoRsvpReminders,
+    autoConciergeReplies: patch.autoConciergeReplies !== undefined ? patch.autoConciergeReplies : current.autoConciergeReplies,
+    autoStoreSync: patch.autoStoreSync !== undefined ? patch.autoStoreSync : current.autoStoreSync,
+    guestCapacity: patch.guestCapacity !== undefined ? Math.max(10, Number(patch.guestCapacity) || 184) : current.guestCapacity,
+    bookedVendorIds: patch.bookedVendorIds !== undefined ? patch.bookedVendorIds : current.bookedVendorIds,
+    lastAutoRun: patch.lastAutoRun !== undefined ? patch.lastAutoRun : current.lastAutoRun,
+  };
+
+  db.prepare(`
+    UPDATE automation_settings SET
+      auto_sync_budget = ?,
+      auto_timeline = ?,
+      auto_rsvp_reminders = ?,
+      auto_concierge_replies = ?,
+      auto_store_sync = ?,
+      guest_capacity = ?,
+      booked_vendor_ids = ?,
+      last_auto_run = ?
+    WHERE user_id = ?
+  `).run(
+    next.autoSyncBudget ? 1 : 0,
+    next.autoTimeline ? 1 : 0,
+    next.autoRsvpReminders ? 1 : 0,
+    next.autoConciergeReplies ? 1 : 0,
+    next.autoStoreSync ? 1 : 0,
+    next.guestCapacity,
+    JSON.stringify(next.bookedVendorIds),
+    next.lastAutoRun,
+    userId
+  );
+
+  return next;
+}
+
+function mapMilestoneRow(row: any): DbMilestone {
+  return {
+    id: row.id,
+    date: row.date_label,
+    title: row.title,
+    location: row.location || 'Nairobi',
+    completed: Boolean(row.completed),
+    category: row.category || 'General',
+  };
+}
+
+export function seedDefaultMilestones(userId: string) {
+  const existing = db.prepare('SELECT COUNT(*) as count FROM milestones WHERE user_id = ?').get(userId) as { count: number };
+  if (existing.count > 0) return;
+
+  const user = findUserById(userId);
+  const weddingDate = user?.wedding_date || '12 December 2026';
+  const venue = user?.venue || 'Karen Blixen Coffee Garden, Nairobi';
+
+  const insert = db.prepare(`
+    INSERT INTO milestones (id, user_id, date_label, title, location, completed, category)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const defaults = [
+    { date: 'Sat · 01:30 PM', title: 'Cake Tasting & Veil Fitting', location: 'Karen Atelier', completed: 0, cat: 'Attire' },
+    { date: 'Tue · 09:00 AM', title: 'Floral Design & Silhouette Review', location: 'Westlands Suite', completed: 0, cat: 'Decor' },
+    { date: '14 Nov 2026', title: 'Bridal Shower · Champagne & Pearls', location: 'Karen Country Club', completed: 1, cat: 'Celebration' },
+    { date: weddingDate, title: 'Official Wedding Ceremony', location: venue, completed: 0, cat: 'Ceremony' },
+  ];
+
+  defaults.forEach((d, idx) => {
+    insert.run(`ms_${userId.slice(-6)}_${idx}`, userId, d.date, d.title, d.location, d.completed, d.cat);
+  });
+}
+
+export function getUserMilestones(userId: string): DbMilestone[] {
+  seedDefaultMilestones(userId);
+  const rows = db.prepare('SELECT * FROM milestones WHERE user_id = ? ORDER BY completed ASC, created_at DESC').all(userId) as any[];
+  return rows.map(mapMilestoneRow);
+}
+
+export function addUserMilestone(
+  userId: string,
+  data: { date?: string; title: string; location?: string; category?: string; completed?: boolean }
+): DbMilestone {
+  const id = 'ms_' + crypto.randomBytes(6).toString('hex');
+  db.prepare(`
+    INSERT INTO milestones (id, user_id, date_label, title, location, completed, category)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    userId,
+    (data.date || 'Upcoming').trim(),
+    data.title.trim(),
+    (data.location || 'Nairobi').trim(),
+    data.completed ? 1 : 0,
+    data.category || 'General'
+  );
+  const row = db.prepare('SELECT * FROM milestones WHERE id = ?').get(id);
+  return mapMilestoneRow(row);
+}
+
+export function toggleUserMilestone(userId: string, milestoneId: string): DbMilestone | null {
+  const existing = db.prepare('SELECT * FROM milestones WHERE id = ? AND user_id = ?').get(milestoneId, userId) as any;
+  if (!existing) return null;
+  const nextVal = existing.completed ? 0 : 1;
+  db.prepare('UPDATE milestones SET completed = ? WHERE id = ? AND user_id = ?').run(nextVal, milestoneId, userId);
+  return mapMilestoneRow(db.prepare('SELECT * FROM milestones WHERE id = ?').get(milestoneId));
+}
+
+export function deleteUserMilestone(userId: string, milestoneId: string) {
+  return db.prepare('DELETE FROM milestones WHERE id = ? AND user_id = ?').run(milestoneId, userId);
+}
+
+export function autoGenerateTimeline(userId: string): { added: number; milestones: DbMilestone[] } {
+  const user = findUserById(userId);
+  const venue = user?.venue || 'Karen Blixen Coffee Garden, Nairobi';
+  const parsedWedding = parseWeddingDateFlexible(user?.wedding_date) || new Date(Date.now() + 30 * 86400000);
+  const now = new Date();
+
+  const offsetDate = (daysBeforeWedding: number) => {
+    const target = new Date(parsedWedding.getTime() - daysBeforeWedding * 86400000);
+    const effective = target < now ? new Date(now.getTime() + Math.max(1, Math.round((parsedWedding.getTime() - now.getTime()) / 86400000 / 2)) * 86400000) : target;
+    return formatShortDate(effective);
+  };
+
+  // Sync the Official Wedding Ceremony row with latest wedding_date & venue
+  db.prepare(`
+    UPDATE milestones SET date_label = ?, location = ?
+    WHERE user_id = ? AND title = 'Official Wedding Ceremony'
+  `).run(user?.wedding_date || formatShortDate(parsedWedding), venue, userId);
+
+  const blueprint = [
+    { date: offsetDate(45), title: 'Menu Tasting & Seating Plan Lock', location: venue, cat: 'Catering' },
+    { date: offsetDate(21), title: 'Final Couture Gown Alterations', location: 'Karen Flagship Atelier', cat: 'Attire' },
+    { date: offsetDate(14), title: 'Send Final Guest List & Dietary Count', location: venue, cat: 'Invitations' },
+    { date: offsetDate(7), title: 'Honeymoon Bags & Travel Confirmations', location: 'Nairobi / Coastal Flight', cat: 'Honeymoon' },
+    { date: offsetDate(2), title: 'Ceremony Rehearsal & Floral Walkthrough', location: venue, cat: 'Ceremony' },
+    { date: user?.wedding_date || formatShortDate(parsedWedding), title: 'Official Wedding Ceremony', location: venue, cat: 'Ceremony' },
+  ];
+
+  const existingTitles = new Set(
+    (db.prepare('SELECT title FROM milestones WHERE user_id = ?').all(userId) as Array<{ title: string }>).map((r) =>
+      r.title.toLowerCase()
+    )
+  );
+
+  let added = 0;
+  const insert = db.prepare(`
+    INSERT INTO milestones (id, user_id, date_label, title, location, completed, category)
+    VALUES (?, ?, ?, ?, ?, 0, ?)
+  `);
+
+  blueprint.forEach((b) => {
+    if (!existingTitles.has(b.title.toLowerCase())) {
+      insert.run('ms_' + crypto.randomBytes(6).toString('hex'), userId, b.date, b.title, b.location, b.cat);
+      added += 1;
+    }
+  });
+
+  return { added, milestones: getUserMilestones(userId) };
+}
+
+export function autoSyncBudgetWithHeadcount(userId: string): { updatedItems: number; totalGuests: number; budget: { targetBudget: number; items: DbBudgetItem[] } } {
+  const settings = ensureAutomationSettings(userId);
+  const rsvps = db.prepare('SELECT party, status FROM rsvps WHERE user_id = ?').all(userId) as Array<{ party: number; status: string }>;
+  const activeGuestCount = rsvps
+    .filter((r) => r.status !== 'Declined')
+    .reduce((sum, r) => sum + Number(r.party || 1), 0);
+
+  // Use the higher of active invited RSVPs or configured capacity when capacity is reasonable
+  const targetHeadcount = activeGuestCount > 0 ? Math.max(activeGuestCount, Math.min(settings.guestCapacity, 220)) : settings.guestCapacity;
+
+  const currentBudget = getUserBudget(userId);
+  let updatedItems = 0;
+
+  currentBudget.items.forEach((item) => {
+    const lowerName = item.name.toLowerCase();
+    const isPerGuest =
+      lowerName.includes('catering') ||
+      lowerName.includes('cake') ||
+      lowerName.includes('stationery') ||
+      item.category === 'Stationery & Cake';
+
+    if (isPerGuest && item.quantity > 1 && item.quantity !== targetHeadcount) {
+      updateUserBudgetItem(userId, item.id, { quantity: targetHeadcount });
+      updatedItems += 1;
+    }
+  });
+
+  return {
+    updatedItems,
+    totalGuests: targetHeadcount,
+    budget: getUserBudget(userId),
+  };
+}
+
+export function autoSendRsvpReminders(userId: string): { sentCount: number; guestNames: string[] } {
+  const user = findUserById(userId);
+  const awaiting = db
+    .prepare(`SELECT * FROM rsvps WHERE user_id = ? AND status = 'Awaiting'`)
+    .all(userId) as Array<{ id: string; name: string; event: string }>;
+
+  const guestNames: string[] = [];
+  const weddingDate = user?.wedding_date || '12 December 2026';
+  const venue = user?.venue || 'Karen Blixen Coffee Garden, Nairobi';
+
+  awaiting.forEach((guest) => {
+    const thread = createOrGetChatThread(userId, {
+      contactName: guest.name,
+      contactRole: `Invited Guest · ${guest.event}`,
+      avatarColor: '#C89D35',
+    });
+
+    const reminderText = `Hi ${guest.name}! A warm automated reminder for our ${guest.event} celebration on ${weddingDate} at ${venue}. Kindly confirm your attendance soon so we can reserve your seat!`;
+
+    const alreadySent = (thread.messages || []).some((m) =>
+      m.text.includes('automated reminder for our')
+    );
+    if (!alreadySent) {
+      sendChatMessage(userId, thread.id, { type: 'text', text: reminderText });
+      guestNames.push(guest.name);
+    }
+  });
+
+  return { sentCount: guestNames.length, guestNames };
+}
+
+export function autoMatchHoneymoonAndVendors(userId: string): {
+  recommendedResort: string;
+  resortAddedToBudget: boolean;
+  bookedVendorIds: string[];
+} {
+  const currentBudget = getUserBudget(userId);
+  const totalEstimated = currentBudget.items.reduce((s, i) => s + i.allocated, 0);
+  const remainingBudget = Math.max(0, currentBudget.targetBudget - totalEstimated);
+
+  // Pick Kenyan honeymoon package fitting remaining budget
+  let resort = {
+    name: 'Honeymoon · The Ridge Cabin (4 nights)',
+    nightly: 95,
+    nights: 4,
+    contact: 'The Ridge Cabin Concierge',
+    location: 'Limuru Highlands',
+  };
+  if (remainingBudget >= 3200) {
+    resort = {
+      name: 'Honeymoon · Alfajiri Villas (4 nights)',
+      nightly: 680,
+      nights: 4,
+      contact: 'Alfajiri Villas Concierge',
+      location: 'Diani Beach',
+    };
+  } else if (remainingBudget >= 1400) {
+    resort = {
+      name: 'Honeymoon · Hemingways Watamu (4 nights)',
+      nightly: 310,
+      nights: 4,
+      contact: 'Hemingways Watamu Concierge',
+      location: 'Watamu Marine Park',
+    };
+  }
+
+  const hasHoneymoonInBudget = currentBudget.items.some((i) => i.category === 'Honeymoon');
+  let resortAddedToBudget = false;
+  if (!hasHoneymoonInBudget) {
+    addUserBudgetItem(userId, {
+      name: resort.name,
+      category: 'Honeymoon',
+      unitPrice: resort.nightly,
+      quantity: resort.nights,
+      spent: 0,
+      status: 'Pending',
+    });
+    resortAddedToBudget = true;
+  }
+
+  // Ensure curated core vendors are marked booked & have a concierge welcome thread
+  const settings = ensureAutomationSettings(userId);
+  const autoVendorIds = Array.from(new Set([...settings.bookedVendorIds, 'v1', 'v4', 'v5', 'v9']));
+  updateAutomationSettings(userId, { bookedVendorIds: autoVendorIds });
+
+  const thread = createOrGetChatThread(userId, {
+    contactName: resort.contact,
+    contactRole: resort.location,
+    avatarColor: '#059669',
+    initialGreeting: `Jambo! Your ${resort.nights}-night honeymoon inquiry at ${resort.location} ($${resort.nightly}/night EA Resident rate) is shortlisted and reserved on hold.`,
+  });
+
+  if (thread.messages.length === 0) {
+    sendChatMessage(userId, thread.id, {
+      type: 'text',
+      text: `Hi Concierge! Please hold our ${resort.nights}-night romantic honeymoon dates around our wedding.`,
+    });
+  }
+
+  return {
+    recommendedResort: resort.contact.replace(' Concierge', ''),
+    resortAddedToBudget,
+    bookedVendorIds: autoVendorIds,
+  };
+}
+
+export function createSalonBooking(
+  userId: string | null,
+  data: { salon: string; fullName: string; email: string; phone: string; weddingDate: string; notes?: string }
+) {
+  const id = 'bk_' + crypto.randomBytes(6).toString('hex');
+  db.prepare(`
+    INSERT INTO bookings (id, user_id, salon, full_name, email, phone, wedding_date, notes, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Confirmed')
+  `).run(id, userId, data.salon, data.fullName, data.email, data.phone, data.weddingDate, data.notes || '');
+
+  let milestone: DbMilestone | null = null;
+  if (userId) {
+    milestone = addUserMilestone(userId, {
+      date: data.weddingDate || 'Upcoming',
+      title: `Private Atelier Fitting · ${data.salon.split('—')[0].trim()}`,
+      location: data.salon,
+      category: 'Fitting',
+      completed: false,
+    });
+
+    const thread = createOrGetChatThread(userId, {
+      contactName: data.salon.split('—')[0].trim(),
+      contactRole: 'Salon Stylist',
+      avatarColor: '#C89D35',
+      initialGreeting: `Confirmed! Your private Champagne fitting at ${data.salon} for ${data.weddingDate} is scheduled. Notes received: ${data.notes || 'Classic Couture Consultation'}.`,
+    });
+    markThreadRead(userId, thread.id);
+  }
+
+  return { id, status: 'Confirmed', milestone };
+}
+
+export function syncOrderToBudgetAndCalendar(
+  userId: string,
+  items: Array<{ name: string; category: string; price: number; qty: number }>
+) {
+  const settings = ensureAutomationSettings(userId);
+  if (!settings.autoStoreSync) {
+    return { synced: false, addedItems: [] };
+  }
+
+  const addedItems: DbBudgetItem[] = [];
+  items.forEach((p) => {
+    const cat =
+      p.category === 'dresses' || p.category === 'veils'
+        ? 'Attire'
+        : p.category === 'jewelry' || p.category === 'shoes' || p.category === 'accessories'
+        ? 'Accessories'
+        : 'Other';
+    const created = addUserBudgetItem(userId, {
+      name: `Boutique · ${p.name}`,
+      category: cat,
+      unitPrice: p.price,
+      quantity: p.qty,
+      spent: p.price * p.qty,
+      status: 'Paid',
+    });
+    addedItems.push(created);
+  });
+
+  const milestone = addUserMilestone(userId, {
+    date: 'In 2 Weeks',
+    title: `Couture Fitting & Delivery (${items.map((i) => i.name).slice(0, 2).join(', ')})`,
+    location: 'Karen Flagship Atelier',
+    category: 'Attire',
+    completed: false,
+  });
+
+  return { synced: true, addedItems, milestone };
+}
+
+export function generateSmartConciergeReply(
+  userId: string,
+  threadId: string
+): DbChatMessage | null {
+  const settings = ensureAutomationSettings(userId);
+  if (!settings.autoConciergeReplies) return null;
+
+  const thread = db.prepare('SELECT * FROM chat_threads WHERE id = ? AND user_id = ?').get(threadId, userId) as any;
+  if (!thread) return null;
+
+  // Do not auto-reply if messaging another real human registered account in SQLite
+  if (thread.peer_user_id) {
+    const realPeer = findUserById(thread.peer_user_id);
+    if (realPeer) return null;
+  }
+
+  const lastUserMsg = db
+    .prepare(`SELECT * FROM chat_messages WHERE thread_id = ? AND sender = 'me' ORDER BY created_at DESC LIMIT 1`)
+    .get(threadId) as any;
+  if (!lastUserMsg) return null;
+
+  const user = findUserById(userId);
+  const firstName = user?.name.split(' ')[0] || 'there';
+  const weddingDate = user?.wedding_date || '12 December 2026';
+  const venue = user?.venue || 'Karen Blixen Coffee Garden, Nairobi';
+  const contact = String(thread.contact_name || '');
+  const textLower = String(lastUserMsg.text_content || '').toLowerCase();
+
+  let reply = '';
+  const contactLower = contact.toLowerCase();
+
+  if (contactLower.includes('david') || String(thread.contact_role).toLowerCase().includes('partner')) {
+    if (textLower.includes('diani') || textLower.includes('alfajiri')) {
+      reply = `Alfajiri Villas in Diani sounds dreamy! Let's lock in 4 nights right after ${weddingDate}. I'll check our Honeymoon tab numbers too ❤️`;
+    } else if (textLower.includes('ridge') || textLower.includes('cabin')) {
+      reply = `A cozy escape at The Ridge Cabin right after ${venue} will feel so relaxing! Want me to message their concierge to hold the dates?`;
+    } else {
+      reply = `Love that idea ${firstName}! Everything for ${weddingDate} at ${venue} is coming together so smoothly ✨`;
+    }
+  } else if (contactLower.includes('elena') || contactLower.includes('stylist') || contactLower.includes('atelier')) {
+    if (textLower.includes('fitting') || textLower.includes('book') || textLower.includes('date') || textLower.includes('veil')) {
+      reply = `Wonderful, ${firstName}! I have reserved a priority fitting slot at our Karen Atelier ahead of ${weddingDate}. Your cathedral veil & silk bodice measurements are pre-loaded.`;
+    } else {
+      reply = `Thank you ${firstName}! Our seamstresses noted your styling details for ${weddingDate}. Share any gown or veil photos here anytime!`;
+    }
+  } else if (contactLower.includes('wanjiku') || contactLower.includes('coordinator')) {
+    const rsvps = db.prepare(`SELECT COUNT(*) as count FROM rsvps WHERE user_id = ? AND status = 'Attending'`).get(userId) as { count: number };
+    reply = `Got it ${firstName}! I've synced your notes for ${venue} (${rsvps.count} confirmed parties so far) and updated your floral & catering coordination sheet.`;
+  } else if (contactLower.includes('concierge') || contactLower.includes('villa') || contactLower.includes('cabin') || contactLower.includes('watamu') || contactLower.includes('mara') || contactLower.includes('majlis')) {
+    reply = `Jambo ${firstName}! Thank you for reaching out. We have suite availability following ${weddingDate} with complimentary champagne breakfast, sunset transfers, and our full honeymoon perk package. Shall I hold a provisional booking for you?`;
+  } else if (contactLower.includes('bella') || contactLower.includes('serena') || contactLower.includes('lumière') || contactLower.includes('maison') || contactLower.includes('heirloom')) {
+    reply = `Hello ${firstName}! We are available on ${weddingDate} at ${venue}. We've attached our tailored package estimate for your celebration — let us know when you'd like to confirm!`;
+  } else if (String(thread.contact_role).toLowerCase().includes('guest')) {
+    reply = `Thank you so much for the update ${firstName}! We cannot wait to celebrate with you at ${venue} on ${weddingDate} 🥂`;
+  } else {
+    reply = `Thanks ${firstName}! Received your message and updated our notes for ${weddingDate}.`;
+  }
+
+  const msgId = 'msg_' + crypto.randomBytes(6).toString('hex');
+  const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  db.prepare(`
+    INSERT INTO chat_messages (id, thread_id, sender, sender_name, message_type, text_content, time_label, status)
+    VALUES (?, ?, 'them', ?, 'text', ?, ?, 'read')
+  `).run(msgId, threadId, contact, reply, timeLabel);
+
+  db.prepare('UPDATE chat_threads SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(threadId);
+  return mapChatMessage(db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(msgId));
+}
+
+export function runFullAutoPilot(userId: string) {
+  const timelineRes = autoGenerateTimeline(userId);
+  const budgetRes = autoSyncBudgetWithHeadcount(userId);
+  const rsvpRes = autoSendRsvpReminders(userId);
+  const matchRes = autoMatchHoneymoonAndVendors(userId);
+
+  const nowIso = new Date().toISOString();
+  const automation = updateAutomationSettings(userId, {
+    autoSyncBudget: true,
+    autoTimeline: true,
+    autoRsvpReminders: true,
+    autoConciergeReplies: true,
+    autoStoreSync: true,
+    lastAutoRun: nowIso,
+  });
+
+  return {
+    summary: {
+      milestonesAdded: timelineRes.added,
+      budgetItemsScaled: budgetRes.updatedItems,
+      rsvpRemindersSent: rsvpRes.sentCount,
+      recommendedResort: matchRes.recommendedResort,
+      resortAddedToBudget: matchRes.resortAddedToBudget,
+      bookedVendorCount: matchRes.bookedVendorIds.length,
+    },
+    automation,
+    milestones: timelineRes.milestones,
+    budget: budgetRes.budget,
+    rsvps: getUserRsvps(userId),
+    threads: getUserChatThreads(userId),
+  };
+}
+
 
 

@@ -29,9 +29,36 @@ const DEFAULT_USER: UserProfile = {
 };
 
 export const App: React.FC = () => {
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [wishlist, setWishlist] = useState<string[]>(['p-icon-1', 'p-icon-2']);
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('aura_cart_items');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [wishlist, setWishlist] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('aura_wishlist_ids');
+      return saved ? JSON.parse(saved) : ['p-icon-1', 'p-icon-2'];
+    } catch {
+      return ['p-icon-1', 'p-icon-2'];
+    }
+  });
   const [compareList, setCompareList] = useState<string[]>([]);
+  const [syncVersion, setSyncVersion] = useState<number>(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('aura_cart_items', JSON.stringify(cart));
+    } catch {}
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('aura_wishlist_ids', JSON.stringify(wishlist));
+    } catch {}
+  }, [wishlist]);
 
   // Authentication State
   const [user, setUser] = useState<UserProfile | null>(() => {
@@ -231,6 +258,7 @@ export const App: React.FC = () => {
       <div className="app-root">
         <AccountDashboard
           user={user || DEFAULT_USER}
+          syncVersion={syncVersion}
           onBackToStore={() => handleNavigateView('store')}
           onLogout={handleLogout}
           onOpenBooking={() => setIsBookingOpen(true)}
@@ -238,10 +266,12 @@ export const App: React.FC = () => {
         />
         <BookingModal
           isOpen={isBookingOpen}
+          user={user}
           onClose={() => setIsBookingOpen(false)}
-          onSuccess={(salonName) =>
-            showToast(`🍾 Private fitting & Champagne tasting confirmed for ${salonName}!`)
-          }
+          onSuccess={(salonName) => {
+            setSyncVersion((v) => v + 1);
+            showToast(`Private fitting confirmed for ${salonName} and synced to Calendar & Messages!`);
+          }}
         />
         <Toast message={toastMessage} />
       </div>
@@ -325,10 +355,12 @@ export const App: React.FC = () => {
       {/* Private Salon Fitting Modal */}
       <BookingModal
         isOpen={isBookingOpen}
+        user={user}
         onClose={() => setIsBookingOpen(false)}
-        onSuccess={(salonName) =>
-          showToast(`🍾 Private fitting & Champagne tasting confirmed for ${salonName}!`)
-        }
+        onSuccess={(salonName) => {
+          setSyncVersion((v) => v + 1);
+          showToast(`Private fitting confirmed for ${salonName} & added to your Calendar!`);
+        }}
       />
 
       {/* Shopping Bag Drawer */}
@@ -375,11 +407,17 @@ export const App: React.FC = () => {
       {/* Multi-Step Checkout Modal */}
       <CheckoutModal
         isOpen={isCheckoutOpen}
+        user={user}
         onClose={() => setIsCheckoutOpen(false)}
         cart={cart}
-        onOrderSuccess={() => {
+        onOrderSuccess={(syncedCount) => {
           setCart([]);
-          showToast('🎉 Commission Authorized! Welcome to the Aura Haute Couture Atelier family.');
+          setSyncVersion((v) => v + 1);
+          showToast(
+            syncedCount && syncedCount > 0
+              ? `Commission authorized! ${syncedCount} item(s) synced to your Budget & Calendar.`
+              : 'Commission Authorized! Welcome to the Aura Bridal Atelier family.'
+          );
         }}
       />
 

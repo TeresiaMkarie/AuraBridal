@@ -4,11 +4,13 @@ import { BudgetItem } from '../types';
 interface WeddingBudgetPlannerProps {
   targetBudget: number;
   items: BudgetItem[];
+  guestHeadcount?: number;
   onUpdateTargetBudget: (val: number) => void;
   onAddItem: (item: { name: string; category: string; unitPrice: number; quantity: number; spent: number }) => void;
   onUpdateItem: (id: string, updates: Partial<BudgetItem>) => void;
   onDeleteItem: (id: string) => void;
   onApplyCalculator: (newTarget: number, newItems: Array<{ name: string; category: string; unitPrice: number; quantity: number }>) => void;
+  onAutoSyncGuests?: () => void;
 }
 
 const CATEGORIES = [
@@ -70,11 +72,13 @@ const fmt = (n: number) => '$' + Math.round(n).toLocaleString();
 export const WeddingBudgetPlanner: React.FC<WeddingBudgetPlannerProps> = ({
   targetBudget,
   items,
+  guestHeadcount,
   onUpdateTargetBudget,
   onAddItem,
   onUpdateItem,
   onDeleteItem,
   onApplyCalculator,
+  onAutoSyncGuests,
 }) => {
   const [subTab, setSubTab] = useState<'planner' | 'calculator'>('planner');
   const [editingTarget, setEditingTarget] = useState(false);
@@ -200,21 +204,34 @@ export const WeddingBudgetPlanner: React.FC<WeddingBudgetPlannerProps> = ({
           <h2 className="dash-section-title" style={{ fontSize: '20px' }}>Budget Planner</h2>
         </div>
 
-        <div className="dash-subtabs">
-          <button
-            type="button"
-            className={`dash-subtab-btn ${subTab === 'planner' ? 'active' : ''}`}
-            onClick={() => setSubTab('planner')}
-          >
-            Planner
-          </button>
-          <button
-            type="button"
-            className={`dash-subtab-btn ${subTab === 'calculator' ? 'active' : ''}`}
-            onClick={() => setSubTab('calculator')}
-          >
-            Price Calculator
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {onAutoSyncGuests && (
+            <button
+              type="button"
+              className="dash-clean-btn"
+              style={{ padding: '6px 12px', fontSize: '12px' }}
+              onClick={onAutoSyncGuests}
+              title="Automatically scale per-guest items to live RSVP count"
+            >
+              Sync {guestHeadcount ? `${guestHeadcount} ` : ''}Guests
+            </button>
+          )}
+          <div className="dash-subtabs">
+            <button
+              type="button"
+              className={`dash-subtab-btn ${subTab === 'planner' ? 'active' : ''}`}
+              onClick={() => setSubTab('planner')}
+            >
+              Planner
+            </button>
+            <button
+              type="button"
+              className={`dash-subtab-btn ${subTab === 'calculator' ? 'active' : ''}`}
+              onClick={() => setSubTab('calculator')}
+            >
+              Price Calculator
+            </button>
+          </div>
         </div>
       </div>
 

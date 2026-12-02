@@ -20,6 +20,9 @@ export const Quiz: React.FC<QuizProps> = ({ onAddToCart, onOpenQuickView }) => {
       setCurrentStep(currentStep + 1);
     } else {
       setShowResult(true);
+      try {
+        localStorage.setItem('aura_quiz_style', JSON.stringify(updated));
+      } catch {}
     }
   };
 
@@ -27,6 +30,9 @@ export const Quiz: React.FC<QuizProps> = ({ onAddToCart, onOpenQuickView }) => {
     setAnswers({});
     setCurrentStep(1);
     setShowResult(false);
+    try {
+      localStorage.removeItem('aura_quiz_style');
+    } catch {}
   };
 
   // Recommendations calculation

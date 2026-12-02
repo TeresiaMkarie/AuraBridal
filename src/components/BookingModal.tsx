@@ -1,15 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { UserProfile } from '../types';
+import { apiSubmitBooking } from '../services/api';
 
 interface BookingModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (salonName: string) => void;
+  user?: UserProfile | null;
 }
 
 export const BookingModal: React.FC<BookingModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  user,
 }) => {
   const [salon, setSalon] = useState('Nairobi Flagship Atelier — Karen, Nairobi');
   const [name, setName] = useState('');
@@ -18,6 +22,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [weddingDate, setWeddingDate] = useState('');
   const [notes, setNotes] = useState('');
   const [dateError, setDateError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Enforce valid wedding date: not in the past, and within 1 year from today
   const { minDate, maxDate } = React.useMemo(() => {
@@ -33,6 +38,22 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     const max = formatLocalDate(oneYearLater);
     return { minDate: min, maxDate: max };
   }, []);
+
+  useEffect(() => {
+    if (isOpen && user) {
+      if (!name) setName(user.name || '');
+      if (!email) setEmail(user.email || '');
+      if (!weddingDate && user.weddingDate) {
+        const parsed = new Date(user.weddingDate);
+        if (!Number.isNaN(parsed.getTime())) {
+          const iso = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+          if (iso >= minDate && iso <= maxDate) {
+            setWeddingDate(iso);
+          }
+        }
+      }
+    }
+  }, [isOpen, user, minDate, maxDate]);
 
   if (!isOpen) return null;
 
@@ -52,7 +73,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!weddingDate) {
       setDateError('Please select your wedding date.');
@@ -67,6 +88,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       return;
     }
     setDateError('');
+    setIsSubmitting(true);
+    await apiSubmitBooking({
+      salon,
+      fullName: name,
+      email,
+      phone,
+      weddingDate,
+      notes,
+    });
+    setIsSubmitting(false);
     onSuccess(salon);
     onClose();
   };

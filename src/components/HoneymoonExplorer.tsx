@@ -4,12 +4,14 @@ import { KENYA_HONEYMOON_HOTELS, HoneymoonHotel, HoneymoonRegion } from '../data
 interface HoneymoonExplorerProps {
   onMessageConcierge: (hotel: HoneymoonHotel, nights: number, useResidentRate: boolean) => void;
   onAddBudgetEstimate: (hotel: HoneymoonHotel, nights: number, totalCost: number) => void;
+  onAutoMatchBest?: () => Promise<void> | void;
   onToast: (msg: string) => void;
 }
 
 export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
   onMessageConcierge,
   onAddBudgetEstimate,
+  onAutoMatchBest,
   onToast,
 }) => {
   const [regionFilter, setRegionFilter] = useState<'All' | HoneymoonRegion>('All');
@@ -34,7 +36,7 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
       try {
         localStorage.setItem('aura_honeymoon_shortlist', JSON.stringify(next));
       } catch {}
-      onToast(exists ? `Removed ${hotel.name} from honeymoon shortlist` : `Saved ${hotel.name} to honeymoon shortlist`);
+      onToast(exists ? `Removed ${hotel.name}` : `Saved ${hotel.name}`);
       return next;
     });
   };
@@ -46,8 +48,7 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
       const matchesQuery =
         !q ||
         h.name.toLowerCase().includes(q) ||
-        h.location.toLowerCase().includes(q) ||
-        h.tagline.toLowerCase().includes(q);
+        h.location.toLowerCase().includes(q);
       return matchesRegion && matchesQuery;
     });
   }, [regionFilter, searchQuery]);
@@ -56,16 +57,14 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
 
   return (
     <section className="dash-section">
-      {/* Header */}
-      <div className="dash-section-header" style={{ marginBottom: '20px' }}>
+      <div className="dash-section-header" style={{ marginBottom: '16px' }}>
         <div>
-          <h2 className="dash-section-title">Kenya Luxury Honeymoon Retreats</h2>
+          <h2 className="dash-section-title">Kenya Honeymoon Retreats</h2>
           <p className="dash-section-subtitle">
-            Curated coastal escapes, highland cabins, and safari lodges across Diani, Watamu, Limuru, Maasai Mara &amp; Lamu.
+            Diani Beach, Watamu, Limuru Highlands, Maasai Mara &amp; Lamu
           </p>
         </div>
 
-        {/* Interactive Stay Controls */}
         <div className="hm-toolbar-controls">
           <div className="dash-subtabs" role="group" aria-label="Rate tier selector">
             <button
@@ -84,21 +83,29 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
             </button>
           </div>
 
-          <label className="hm-nights-control">
-            <span>Nights</span>
-            <select
-              value={nights}
-              onChange={(e) => setNights(Number(e.target.value))}
-              className="dash-select"
-              aria-label="Number of honeymoon nights"
+          <select
+            value={nights}
+            onChange={(e) => setNights(Number(e.target.value))}
+            className="dash-select"
+            aria-label="Number of honeymoon nights"
+          >
+            {[2, 3, 4, 5, 7, 10].map((n) => (
+              <option key={n} value={n}>
+                {n} Nights
+              </option>
+            ))}
+          </select>
+
+          {onAutoMatchBest && (
+            <button
+              type="button"
+              className="dash-gold-btn"
+              style={{ padding: '7px 14px', fontSize: '12px' }}
+              onClick={onAutoMatchBest}
             >
-              {[2, 3, 4, 5, 7, 10].map((n) => (
-                <option key={n} value={n}>
-                  {n} Nights
-                </option>
-              ))}
-            </select>
-          </label>
+              Auto-Pick Resort
+            </button>
+          )}
         </div>
       </div>
 
@@ -121,17 +128,17 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search Diani, Ridge Cabin, Watamu..."
+          placeholder="Search resorts..."
           className="dash-input"
-          style={{ minWidth: '240px' }}
+          style={{ minWidth: '210px' }}
         />
       </div>
 
-      {/* Hotel Cards Grid */}
+      {/* Clean Minimal Resort Cards */}
       {filteredHotels.length === 0 ? (
-        <div className="dash-card-box" style={{ textAlign: 'center', padding: '42px 24px' }}>
+        <div className="dash-card-box" style={{ textAlign: 'center', padding: '36px 24px' }}>
           <p style={{ color: '#4A5568', fontSize: '14px', marginBottom: '12px' }}>
-            No Kenyan honeymoon resorts match your current filter.
+            No resorts match your search.
           </p>
           <button
             type="button"
@@ -141,14 +148,13 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
               setSearchQuery('');
             }}
           >
-            Show All Destinations
+            Show All
           </button>
         </div>
       ) : (
         <div className="hm-hotels-grid">
           {filteredHotels.map((hotel) => {
             const rate = getNightly(hotel);
-            const totalStay = rate * nights;
             const isSaved = savedIds.includes(hotel.id);
             return (
               <article
@@ -165,10 +171,9 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                   />
                   <button
                     type="button"
-                    aria-label={isSaved ? `Remove ${hotel.name} from shortlist` : `Save ${hotel.name} to shortlist`}
+                    aria-label={isSaved ? `Remove ${hotel.name}` : `Save ${hotel.name}`}
                     className={`hm-save-btn ${isSaved ? 'saved' : ''}`}
                     onClick={(e) => toggleSaveHotel(hotel, e)}
-                    title={isSaved ? 'Saved to honeymoon shortlist' : 'Save resort'}
                   >
                     <svg width="16" height="16" viewBox="0 0 24 24" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
                       <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
@@ -176,24 +181,18 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                   </button>
                 </div>
 
-                <div className="hm-hotel-body">
+                <div className="hm-hotel-body" style={{ padding: '16px 18px 18px' }}>
                   <div className="hm-hotel-meta">
                     <span>{hotel.location}</span>
                     <span aria-hidden="true">&middot;</span>
                     <span className="hm-rating-txt">&#9733; {hotel.rating}</span>
                   </div>
 
-                  <h3 className="hm-hotel-title">{hotel.name}</h3>
-                  <p className="hm-hotel-tagline">{hotel.tagline}</p>
+                  <h3 className="hm-hotel-title" style={{ marginBottom: '12px' }}>{hotel.name}</h3>
 
-                  <div className="hm-hotel-footer">
-                    <div>
-                      <div className="hm-hotel-price">
-                        ${rate.toLocaleString()} <span>/ night</span>
-                      </div>
-                      <div className="hm-hotel-total">
-                        ${totalStay.toLocaleString()} for {nights} nights
-                      </div>
+                  <div className="hm-hotel-footer" style={{ paddingTop: '12px' }}>
+                    <div className="hm-hotel-price">
+                      ${rate.toLocaleString()} <span>/ night</span>
                     </div>
 
                     <button
@@ -204,7 +203,7 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                         setActiveHotel(hotel);
                       }}
                     >
-                      Explore Retreat
+                      View
                     </button>
                   </div>
                 </div>
@@ -214,10 +213,10 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
         </div>
       )}
 
-      {/* Detail Modal */}
+      {/* Brief & Uncongested Detail Sheet */}
       {activeHotel && (
         <div className="invite-modal-backdrop" onClick={() => setActiveHotel(null)}>
-          <div className="hm-modal-shell" onClick={(e) => e.stopPropagation()}>
+          <div className="hm-modal-shell" style={{ maxWidth: '720px' }} onClick={(e) => e.stopPropagation()}>
             <div className="hm-modal-media">
               <img
                 src={activeHotel.image}
@@ -227,13 +226,11 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
               />
             </div>
 
-            <div className="hm-modal-content">
+            <div className="hm-modal-content" style={{ padding: '26px 28px', gap: '16px' }}>
               <div className="hm-modal-top">
                 <div>
                   <div className="hm-hotel-meta">
                     <span>{activeHotel.location}</span>
-                    <span aria-hidden="true">&middot;</span>
-                    <span>{activeHotel.bestTime}</span>
                     <span aria-hidden="true">&middot;</span>
                     <span className="hm-rating-txt">&#9733; {activeHotel.rating}</span>
                   </div>
@@ -243,39 +240,45 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                   type="button"
                   className="dash-clean-btn"
                   onClick={() => setActiveHotel(null)}
-                  style={{ padding: '6px 12px' }}
+                  style={{ padding: '5px 11px' }}
                 >
                   Close
                 </button>
               </div>
 
-              <p className="hm-modal-desc">{activeHotel.description}</p>
+              <p className="hm-modal-desc">{activeHotel.summary}</p>
 
-              <div className="hm-modal-info-row">
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '14px',
+                  padding: '14px 0',
+                  borderTop: '1px solid #EDF2F7',
+                  borderBottom: '1px solid #EDF2F7',
+                }}
+              >
                 <div>
-                  <span className="hm-info-label">Est. {nights}-Night Stay ({isResidentRate ? 'EA Resident' : 'International'})</span>
-                  <div className="hm-info-val">
+                  <div style={{ fontSize: '11px', color: '#718096', marginBottom: '2px' }}>
+                    {nights}-Night Stay ({isResidentRate ? 'Resident' : 'Intl.'})
+                  </div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: '#059669', fontVariantNumeric: 'tabular-nums' }}>
                     ${(getNightly(activeHotel) * nights).toLocaleString()}
-                    <span style={{ fontSize: '12px', fontWeight: 400, color: '#718096' }}>
-                      {' '}({activeHotel.boardBasis})
-                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: '11px', color: '#718096', marginBottom: '2px' }}>
+                    Includes
+                  </div>
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: '#1A202C' }}>
+                    {activeHotel.honeymoonPerk}
                   </div>
                 </div>
               </div>
 
-              <div className="hm-highlights-list">
-                {activeHotel.highlights.map((item) => (
-                  <div key={item} className="hm-highlight-item">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2.3">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                    <span>{item}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="hm-perk-note">
-                <strong>Honeymoon Inclusion:</strong> {activeHotel.honeymoonPerk}
+              <div style={{ fontSize: '12.5px', color: '#718096' }}>
+                {activeHotel.boardBasis}
               </div>
 
               <div className="hm-modal-actions">
@@ -287,7 +290,7 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                     setActiveHotel(null);
                   }}
                 >
-                  Message in WhatsApp Chat
+                  Message Concierge
                 </button>
                 <button
                   type="button"
@@ -297,7 +300,7 @@ export const HoneymoonExplorer: React.FC<HoneymoonExplorerProps> = ({
                     setActiveHotel(null);
                   }}
                 >
-                  + Add to Budget Planner
+                  + Add to Budget
                 </button>
               </div>
             </div>

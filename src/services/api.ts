@@ -398,4 +398,210 @@ export async function apiDeleteChatMessage(threadId: string, msgId: string): Pro
   return res.ok;
 }
 
+export async function apiTriggerAutoReply(threadId: string): Promise<ChatMessageItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(`/api/user/messages/threads/${threadId}/auto-reply`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body.message || null;
+  } catch {
+    return null;
+  }
+}
+
+// Milestones & Automation API
+export interface MilestoneItem {
+  id: string;
+  date: string;
+  title: string;
+  location: string;
+  completed: boolean;
+  category?: string;
+}
+
+export interface AutomationSettings {
+  autoSyncBudget: boolean;
+  autoTimeline: boolean;
+  autoRsvpReminders: boolean;
+  autoConciergeReplies: boolean;
+  autoStoreSync: boolean;
+  guestCapacity: number;
+  bookedVendorIds: string[];
+  lastAutoRun: string | null;
+}
+
+export async function apiGetMilestones(): Promise<MilestoneItem[] | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  try {
+    const res = await fetch('/api/user/milestones', { method: 'GET', headers: getAuthHeaders() });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body.milestones || [];
+  } catch {
+    return null;
+  }
+}
+
+export async function apiAddMilestone(data: { date: string; title: string; location: string; category?: string }): Promise<MilestoneItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/milestones', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.milestone || null;
+}
+
+export async function apiToggleMilestone(id: string): Promise<MilestoneItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch(`/api/user/milestones/${id}/toggle`, {
+    method: 'PATCH',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.milestone || null;
+}
+
+export async function apiDeleteMilestone(id: string): Promise<boolean> {
+  const token = getStoredToken();
+  if (!token) return false;
+  const res = await fetch(`/api/user/milestones/${id}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  return res.ok;
+}
+
+export async function apiAutoGenerateTimeline(): Promise<{ added: number; milestones: MilestoneItem[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/milestones/auto-generate', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+export async function apiGetAutomationSettings(): Promise<AutomationSettings | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  try {
+    const res = await fetch('/api/user/automation', { method: 'GET', headers: getAuthHeaders() });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body.settings || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiUpdateAutomationSettings(patch: Partial<AutomationSettings>): Promise<AutomationSettings | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/automation', {
+    method: 'PUT',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.settings || null;
+}
+
+export async function apiRunFullAutoPilot(): Promise<any | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/automation/run-all', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+export async function apiAutoSyncBudget(): Promise<{ updatedItems: number; totalGuests: number; budget: { targetBudget: number; items: BudgetItem[] } } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/automation/sync-budget', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+export async function apiAutoSendRsvpReminders(): Promise<{ sentCount: number; guestNames: string[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/automation/rsvp-reminders', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+export async function apiAutoMatchHoneymoon(): Promise<{ recommendedResort: string; resortAddedToBudget: boolean; bookedVendorIds: string[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const res = await fetch('/api/user/automation/match-honeymoon', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+export async function apiSubmitBooking(data: {
+  salon: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  weddingDate: string;
+  notes?: string;
+}): Promise<any | null> {
+  try {
+    const res = await fetch('/api/user/bookings', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function apiSyncBoutiqueOrder(
+  items: Array<{ name: string; category: string; price: number; qty: number }>
+): Promise<any | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  try {
+    const res = await fetch('/api/user/orders/sync', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ items }),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+
 

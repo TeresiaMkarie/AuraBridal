@@ -6,6 +6,7 @@ interface WhatsAppMessengerProps {
   threads: ChatThreadItem[];
   activeThreadId: string;
   directory: DirectoryUser[];
+  typingThreadId?: string | null;
   onSelectThread: (threadId: string) => void;
   onSendMessage: (
     threadId: string,
@@ -74,6 +75,7 @@ export const WhatsAppMessenger: React.FC<WhatsAppMessengerProps> = ({
   threads,
   activeThreadId,
   directory,
+  typingThreadId,
   onSelectThread,
   onSendMessage,
   onCreateThread,
@@ -165,14 +167,6 @@ export const WhatsAppMessenger: React.FC<WhatsAppMessengerProps> = ({
             Chat directly with your partner, planners, guests, and resorts with live photo sharing.
           </p>
         </div>
-
-        <button
-          type="button"
-          className="dash-gold-btn"
-          onClick={() => setShowNewChatModal(true)}
-        >
-          + New Chat
-        </button>
       </div>
 
       {/* WhatsApp Web Shell */}
@@ -251,6 +245,23 @@ export const WhatsAppMessenger: React.FC<WhatsAppMessengerProps> = ({
               );
             })}
           </div>
+
+          <div className="wa-sidebar-footer">
+            <button
+              type="button"
+              className="wa-new-chat-icon-btn"
+              onClick={() => setShowNewChatModal(true)}
+              aria-label="Start new chat"
+              title="New chat"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="8.5" cy="7" r="4" />
+                <line x1="20" y1="8" x2="20" y2="14" />
+                <line x1="23" y1="11" x2="17" y2="11" />
+              </svg>
+            </button>
+          </div>
         </aside>
 
         {/* Right Active Conversation */}
@@ -277,7 +288,13 @@ export const WhatsAppMessenger: React.FC<WhatsAppMessengerProps> = ({
                 <div>
                   <div className="wa-chat-contact">{activeThread.contact}</div>
                   <div className="wa-chat-sub">
-                    {activeThread.role} &middot; {activeThread.statusText || 'Online'}
+                    {typingThreadId === activeThread.id ? (
+                      <span style={{ color: '#059669', fontWeight: 600 }}>typing...</span>
+                    ) : (
+                      <>
+                        {activeThread.role} &middot; {activeThread.statusText || 'Online'}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

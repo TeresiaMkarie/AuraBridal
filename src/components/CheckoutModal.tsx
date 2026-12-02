@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
-import { CartItem } from '../types';
+import React, { useState, useEffect } from 'react';
+import { CartItem, UserProfile } from '../types';
 import { PRODUCTS } from '../data/products';
+import { apiSyncBoutiqueOrder } from '../services/api';
 
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   cart: CartItem[];
-  onOrderSuccess: () => void;
+  onOrderSuccess: (syncedCount?: number) => void;
+  user?: UserProfile | null;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -14,19 +16,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   cart,
   onOrderSuccess,
+  user,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [formData, setFormData] = useState({
     name: '',
     email: '',
     address: '',
-    city: '',
-    zip: '',
+    city: 'Nairobi',
+    zip: '00100',
     cardName: '',
     cardNumber: '',
     expiry: '',
     cvv: '',
   });
+
+  useEffect(() => {
+    if (isOpen && user) {
+      setFormData((prev) => ({
+        ...prev,
+        name: prev.name || user.name || '',
+        email: prev.email || user.email || '',
+        cardName: prev.cardName || user.name || '',
+      }));
+    }
+  }, [isOpen, user]);
 
   if (!isOpen) return null;
 
@@ -43,9 +57,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
-  const handlePlaceOrder = (e: React.FormEvent) => {
+  const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    onOrderSuccess();
+    const orderItems = cart
+      .map((item) => {
+        const prod = PRODUCTS.find((p) => p.id === item.id);
+        return prod ? { name: prod.name, category: prod.category, price: prod.price, qty: item.qty } : null;
+      })
+      .filter(Boolean) as Array<{ name: string; category: string; price: number; qty: number }>;
+
+    const syncRes = orderItems.length > 0 ? await apiSyncBoutiqueOrder(orderItems) : null;
+    onOrderSuccess(syncRes?.synced ? orderItems.length : 0);
     setStep(1);
     onClose();
   };

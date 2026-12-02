@@ -31,6 +31,7 @@ interface InvitationsSuiteProps {
   onAddGuest: (guest: { name: string; party: number; event: GuestRSVP['event']; status?: GuestRSVP['status'] }) => Promise<void> | void;
   onUpdateGuestStatus: (id: string, status: GuestRSVP['status']) => Promise<void> | void;
   onDeleteGuest: (id: string) => Promise<void> | void;
+  onAutoRemindAwaiting?: () => Promise<void> | void;
   onToast: (msg: string) => void;
 }
 
@@ -98,6 +99,7 @@ export const InvitationsSuite: React.FC<InvitationsSuiteProps> = ({
   onAddGuest,
   onUpdateGuestStatus,
   onDeleteGuest,
+  onAutoRemindAwaiting,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<'all' | 'shower' | 'wedding' | 'rsvp'>('all');
@@ -474,17 +476,29 @@ export const InvitationsSuite: React.FC<InvitationsSuiteProps> = ({
               className="dash-input"
               style={{ maxWidth: '240px', width: '100%' }}
             />
-            <div className="dash-subtabs">
-              {(['All', 'Attending', 'Awaiting', 'Declined'] as const).map((st) => (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {onAutoRemindAwaiting && counts.awaiting > 0 && (
                 <button
-                  key={st}
                   type="button"
-                  className={`dash-subtab-btn ${statusFilter === st ? 'active' : ''}`}
-                  onClick={() => setStatusFilter(st)}
+                  className="dash-clean-btn"
+                  style={{ padding: '6px 12px', fontSize: '12px', color: '#059669', borderColor: '#A7F3D0', backgroundColor: '#ECFDF5' }}
+                  onClick={onAutoRemindAwaiting}
                 >
-                  {st}
+                  Auto-Remind Awaiting ({counts.awaiting})
                 </button>
-              ))}
+              )}
+              <div className="dash-subtabs">
+                {(['All', 'Attending', 'Awaiting', 'Declined'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`dash-subtab-btn ${statusFilter === st ? 'active' : ''}`}
+                    onClick={() => setStatusFilter(st)}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

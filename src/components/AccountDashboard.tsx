@@ -20,6 +20,19 @@ import {
   apiSendMessage,
   apiMarkThreadRead,
   apiDeleteChatMessage,
+  apiTriggerAutoReply,
+  apiGetMilestones,
+  apiAddMilestone,
+  apiToggleMilestone,
+  apiDeleteMilestone,
+  apiAutoGenerateTimeline,
+  apiGetAutomationSettings,
+  apiUpdateAutomationSettings,
+  apiRunFullAutoPilot,
+  apiAutoSyncBudget,
+  apiAutoSendRsvpReminders,
+  apiAutoMatchHoneymoon,
+  AutomationSettings,
   ChatThreadItem,
   DirectoryUser,
   getStoredToken,
@@ -27,10 +40,12 @@ import {
 import { InvitationsSuite, GuestRSVP } from './InvitationsSuite';
 import { HoneymoonExplorer } from './HoneymoonExplorer';
 import { WhatsAppMessenger } from './WhatsAppMessenger';
+import { AutoPilotModal } from './AutoPilotModal';
 import { HoneymoonHotel } from '../data/honeymoonHotels';
 
 interface AccountDashboardProps {
   user: UserProfile;
+  syncVersion?: number;
   onBackToStore: () => void;
   onLogout: () => void;
   onOpenBooking: () => void;
@@ -43,6 +58,7 @@ interface TimelineMilestone {
   title: string;
   location: string;
   completed: boolean;
+  category?: string;
 }
 
 const VendorCardImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
@@ -79,6 +95,7 @@ const VendorCardImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) =
 
 export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   user,
+  syncVersion = 0,
   onBackToStore,
   onLogout,
   onOpenBooking,
@@ -88,10 +105,12 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const [vendorPage, setVendorPage] = useState<number>(1);
   const [selectedVendor, setSelectedVendor] = useState<VendorItem | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [isAutoPilotOpen, setIsAutoPilotOpen] = useState(false);
+  const [typingThreadId, setTypingThreadId] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
     setCopyFeedback(msg);
-    setTimeout(() => setCopyFeedback((curr) => (curr === msg ? null : curr)), 2800);
+    setTimeout(() => setCopyFeedback((curr) => (curr === msg ? null : curr)), 3000);
   };
 
   // Profile management states
@@ -105,6 +124,26 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const [profileAvatar, setProfileAvatar] = useState<string | undefined>(user.avatarUrl);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [showCuratedAvatars, setShowCuratedAvatars] = useState(false);
+
+  // Full App Automation Settings (SQLite + localStorage fallback)
+  const autoStorageKey = `aura_automation_${user.email}`;
+  const DEFAULT_AUTOMATION: AutomationSettings = {
+    autoSyncBudget: true,
+    autoTimeline: true,
+    autoRsvpReminders: true,
+    autoConciergeReplies: true,
+    autoStoreSync: true,
+    guestCapacity: 184,
+    bookedVendorIds: ['v1', 'v5', 'v9'],
+    lastAutoRun: null,
+  };
+  const [automation, setAutomation] = useState<AutomationSettings>(() => {
+    try {
+      const saved = localStorage.getItem(autoStorageKey);
+      if (saved) return { ...DEFAULT_AUTOMATION, ...JSON.parse(saved) };
+    } catch {}
+    return DEFAULT_AUTOMATION;
+  });
 
   // Wedding settings state (interactive)
   const [settingCapacity, setSettingCapacity] = useState<string>(() => {
@@ -127,11 +166,50 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     setProfileAvatar(user.avatarUrl);
   }, [user]);
 
+  useEffect(() => {
+    let active = true;
+    if (getStoredToken()) {
+      apiGetAutomationSettings().then((s) => {
+        if (active && s) {
+          setAutomation(s);
+          setSettingCapacity(String(s.guestCapacity || 184));
+          try {
+            localStorage.setItem(autoStorageKey, JSON.stringify(s));
+          } catch {}
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [autoStorageKey, syncVersion]);
+
+  const handleUpdateAutomation = async (patch: Partial<AutomationSettings>) => {
+    const next = { ...automation, ...patch };
+    setAutomation(next);
+    try {
+      localStorage.setItem(autoStorageKey, JSON.stringify(next));
+    } catch {}
+    if (getStoredToken()) {
+      const saved = await apiUpdateAutomationSettings(patch);
+      if (saved) {
+        setAutomation(saved);
+        try {
+          localStorage.setItem(autoStorageKey, JSON.stringify(saved));
+        } catch {}
+      }
+    }
+  };
+
   const syncProfileChanges = async (updated: UserProfile) => {
     if (onUpdateUser) onUpdateUser(updated);
     if (getStoredToken()) {
       try {
         await apiUpdateProfile(updated);
+        if (automation.autoTimeline) {
+          const freshMilestones = await apiGetMilestones();
+          if (freshMilestones) persistMilestonesLocal(freshMilestones);
+        }
       } catch {}
     }
   };
@@ -178,16 +256,26 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const numericCap = Math.max(10, Number(settingCapacity) || 184);
     try {
-      localStorage.setItem('aura_guest_capacity', settingCapacity);
+      localStorage.setItem('aura_guest_capacity', String(numericCap));
     } catch {}
+    await handleUpdateAutomation({ guestCapacity: numericCap });
     await syncProfileChanges({
       ...user,
       weddingDate: profileWeddingDate.trim() || user.weddingDate,
       venue: profileVenue.trim() || user.venue,
       partnerName: profilePartner.trim() || user.partnerName,
     });
-    showNotice('Wedding preferences saved!');
+    if (automation.autoSyncBudget && getStoredToken()) {
+      const synced = await apiAutoSyncBudget();
+      if (synced?.budget) {
+        setTargetBudget(synced.budget.targetBudget);
+        setBudgetItems(synced.budget.items);
+        persistBudgetLocal(synced.budget.targetBudget, synced.budget.items);
+      }
+    }
+    showNotice('Preferences saved & modules automatically synced!');
   };
 
   // Guests RSVP list (SQLite + localStorage fallback)
@@ -261,6 +349,14 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             return updated;
           });
         }
+        if (automation.autoSyncBudget) {
+          const freshBudget = await apiGetBudget();
+          if (freshBudget) {
+            setTargetBudget(freshBudget.targetBudget);
+            setBudgetItems(freshBudget.items);
+            persistBudgetLocal(freshBudget.targetBudget, freshBudget.items);
+          }
+        }
       } catch {}
     }
   };
@@ -272,6 +368,14 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     if (getStoredToken()) {
       try {
         await apiUpdateRsvpStatus(id, status);
+        if (automation.autoSyncBudget) {
+          const freshBudget = await apiGetBudget();
+          if (freshBudget) {
+            setTargetBudget(freshBudget.targetBudget);
+            setBudgetItems(freshBudget.items);
+            persistBudgetLocal(freshBudget.targetBudget, freshBudget.items);
+          }
+        }
       } catch {}
     }
   };
@@ -283,6 +387,14 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     if (getStoredToken()) {
       try {
         await apiDeleteRsvp(id);
+        if (automation.autoSyncBudget) {
+          const freshBudget = await apiGetBudget();
+          if (freshBudget) {
+            setTargetBudget(freshBudget.targetBudget);
+            setBudgetItems(freshBudget.items);
+            persistBudgetLocal(freshBudget.targetBudget, freshBudget.items);
+          }
+        }
       } catch {}
     }
   };
@@ -401,7 +513,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
       active = false;
       clearInterval(timer);
     };
-  }, [msgStorageKey]);
+  }, [msgStorageKey, syncVersion]);
 
   const handleSelectChatThread = async (threadId: string) => {
     setActiveThreadId(threadId);
@@ -460,7 +572,55 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             return next;
           });
         }
+
+        // Trigger smart automated concierge/vendor reply when enabled
+        if (automation.autoConciergeReplies) {
+          const targetThread = threads.find((t) => t.id === threadId);
+          if (!targetThread?.peerUserId) {
+            setTypingThreadId(threadId);
+            setTimeout(async () => {
+              const replyMsg = await apiTriggerAutoReply(threadId);
+              setTypingThreadId((curr) => (curr === threadId ? null : curr));
+              if (replyMsg) {
+                setThreads((prev) => {
+                  const next = prev.map((t) =>
+                    t.id === threadId
+                      ? { ...t, messages: [...(t.messages || []), replyMsg] }
+                      : t
+                  );
+                  try {
+                    localStorage.setItem(msgStorageKey, JSON.stringify(next));
+                  } catch {}
+                  return next;
+                });
+              }
+            }, 750);
+          }
+        }
       } catch {}
+    } else if (automation.autoConciergeReplies) {
+      // Offline/local smart auto-reply fallback
+      setTypingThreadId(threadId);
+      setTimeout(() => {
+        setTypingThreadId((curr) => (curr === threadId ? null : curr));
+        const localReply = {
+          id: 'msg_auto_' + Date.now(),
+          sender: 'them' as const,
+          type: 'text' as const,
+          text: `Thanks ${firstName}! Noted for ${profileWeddingDate} at ${profileVenue}.`,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'read' as const,
+        };
+        setThreads((prev) => {
+          const next = prev.map((t) =>
+            t.id === threadId ? { ...t, messages: [...(t.messages || []), localReply] } : t
+          );
+          try {
+            localStorage.setItem(msgStorageKey, JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }, 700);
     }
   };
 
@@ -534,12 +694,12 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     }
   };
 
-  // Interactive Timeline / Calendar Milestones
+  // Interactive Timeline / Calendar Milestones (SQLite + localStorage fallback)
   const timelineStorageKey = `aura_timeline_${user.email}`;
   const DEFAULT_MILESTONES: TimelineMilestone[] = [
     { id: 'ms1', date: 'Sat · 01:30 PM', title: 'Cake Tasting & Veil Fitting', location: 'Karen Atelier', completed: false },
     { id: 'ms2', date: 'Tue · 09:00 AM', title: 'Floral Design & Silhouette Review', location: 'Westlands Suite', completed: false },
-    { id: 'ms3', date: '14 Nov 2026', title: 'Bridal Shower · Champagne & Pearls', location: 'Karen Country Club', completed: false },
+    { id: 'ms3', date: '14 Nov 2026', title: 'Bridal Shower · Champagne & Pearls', location: 'Karen Country Club', completed: true },
     { id: 'ms4', date: user.weddingDate || '12 Dec 2026', title: 'Official Wedding Ceremony', location: user.venue || 'Karen Blixen Coffee Garden, Nairobi', completed: false },
   ];
   const [milestones, setMilestones] = useState<TimelineMilestone[]>(() => {
@@ -553,36 +713,89 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const [newMilestoneDate, setNewMilestoneDate] = useState('');
   const [newMilestoneLocation, setNewMilestoneLocation] = useState('');
 
-  const persistMilestones = (next: TimelineMilestone[]) => {
+  const persistMilestonesLocal = (next: TimelineMilestone[]) => {
     setMilestones(next);
     try {
       localStorage.setItem(timelineStorageKey, JSON.stringify(next));
     } catch {}
   };
 
-  const handleToggleMilestone = (id: string) => {
-    persistMilestones(milestones.map((m) => (m.id === id ? { ...m, completed: !m.completed } : m)));
+  useEffect(() => {
+    let active = true;
+    if (getStoredToken()) {
+      apiGetMilestones().then((rows) => {
+        if (active && Array.isArray(rows) && rows.length > 0) {
+          persistMilestonesLocal(rows);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [timelineStorageKey, syncVersion]);
+
+  const handleToggleMilestone = async (id: string) => {
+    persistMilestonesLocal(milestones.map((m) => (m.id === id ? { ...m, completed: !m.completed } : m)));
+    if (getStoredToken()) {
+      await apiToggleMilestone(id);
+    }
   };
 
-  const handleAddMilestone = (e: React.FormEvent) => {
+  const handleAddMilestone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMilestoneTitle.trim()) return;
+    const tempId = 'ms_' + Date.now();
+    const dateLabel = newMilestoneDate.trim() || 'Upcoming';
+    const titleLabel = newMilestoneTitle.trim();
+    const locLabel = newMilestoneLocation.trim() || 'Nairobi';
     const item: TimelineMilestone = {
-      id: 'ms_' + Date.now(),
-      date: newMilestoneDate.trim() || 'Upcoming',
-      title: newMilestoneTitle.trim(),
-      location: newMilestoneLocation.trim() || 'Nairobi',
+      id: tempId,
+      date: dateLabel,
+      title: titleLabel,
+      location: locLabel,
       completed: false,
     };
-    persistMilestones([item, ...milestones]);
+    persistMilestonesLocal([item, ...milestones]);
     setNewMilestoneTitle('');
     setNewMilestoneDate('');
     setNewMilestoneLocation('');
     showNotice('Milestone added to your wedding timeline');
+
+    if (getStoredToken()) {
+      const saved = await apiAddMilestone({ date: dateLabel, title: titleLabel, location: locLabel });
+      if (saved) {
+        setMilestones((prev) => {
+          const updated = prev.map((m) => (m.id === tempId ? saved : m));
+          try {
+            localStorage.setItem(timelineStorageKey, JSON.stringify(updated));
+          } catch {}
+          return updated;
+        });
+      }
+    }
   };
 
-  const handleDeleteMilestone = (id: string) => {
-    persistMilestones(milestones.filter((m) => m.id !== id));
+  const handleDeleteMilestone = async (id: string) => {
+    persistMilestonesLocal(milestones.filter((m) => m.id !== id));
+    if (getStoredToken()) {
+      await apiDeleteMilestone(id);
+    }
+  };
+
+  const handleAutoGenerateTimeline = async () => {
+    if (getStoredToken()) {
+      const res = await apiAutoGenerateTimeline();
+      if (res?.milestones) {
+        persistMilestonesLocal(res.milestones);
+        showNotice(
+          res.added > 0
+            ? `Auto-generated ${res.added} timeline milestone(s) for ${profileWeddingDate}`
+            : `Timeline synced with ${profileWeddingDate}`
+        );
+        return;
+      }
+    }
+    showNotice('Wedding timeline synced!');
   };
 
   const attendingCount = guests.filter((g) => g.status === 'Attending').reduce((acc, g) => acc + g.party, 0);
@@ -590,6 +803,20 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const pendingMilestoneCount = milestones.filter((m) => !m.completed).length;
 
   const firstName = user.name.split(' ')[0] || 'Alexandra';
+
+  // Live Wedding Countdown (derived dynamically from weddingDate)
+  const daysLeftLabel = useMemo(() => {
+    const parsed = new Date(profileWeddingDate);
+    if (Number.isNaN(parsed.getTime())) return 'Upcoming';
+    const today = new Date();
+    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const startOfWedding = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+    const diffDays = Math.round((startOfWedding.getTime() - startOfToday.getTime()) / 86400000);
+    if (diffDays > 1) return `${diffDays} days left`;
+    if (diffDays === 1) return 'Tomorrow';
+    if (diffDays === 0) return 'Wedding Day!';
+    return `${Math.abs(diffDays)} days since`;
+  }, [profileWeddingDate]);
 
   // Wedding Budget Planner State (persisted via SQLite API + localStorage fallback)
   const DEFAULT_BUDGET_ITEMS: BudgetItem[] = [
@@ -634,7 +861,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     return () => {
       active = false;
     };
-  }, [user.email, budgetStorageKey]);
+  }, [user.email, budgetStorageKey, syncVersion]);
 
   const persistBudgetLocal = (nextTarget: number, nextItems: BudgetItem[]) => {
     try {
@@ -744,6 +971,109 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const totalBudgetEstimated = useMemo(() => budgetItems.reduce((acc, i) => acc + i.allocated, 0), [budgetItems]);
   const totalBudgetPaid = useMemo(() => budgetItems.reduce((acc, i) => acc + i.spent, 0), [budgetItems]);
   const budgetCommittedPct = targetBudget > 0 ? Math.min(100, Math.round((totalBudgetEstimated / targetBudget) * 100)) : 0;
+
+  // Dynamic Wedding Readiness Progress (%) computed from real modules
+  const completionPct = useMemo(() => {
+    const msTotal = milestones.length || 1;
+    const msDone = milestones.filter((m) => m.completed).length;
+    const milestoneScore = (msDone / msTotal) * 40;
+
+    const settledCount = budgetItems.filter((i) => i.status === 'Paid' || i.status === 'Deposit').length;
+    const budgetScore = budgetItems.length > 0 ? (settledCount / budgetItems.length) * 30 : 15;
+
+    const respondedGuests = guests.filter((g) => g.status !== 'Awaiting').length;
+    const rsvpScore = guests.length > 0 ? (respondedGuests / guests.length) * 20 : 10;
+
+    const vendorScore = Math.min(1, automation.bookedVendorIds.length / 4) * 10;
+    return Math.min(100, Math.max(15, Math.round(milestoneScore + budgetScore + rsvpScore + vendorScore)));
+  }, [milestones, budgetItems, guests, automation.bookedVendorIds]);
+
+  const upcomingMilestones = useMemo(() => {
+    const pending = milestones.filter((m) => !m.completed);
+    return (pending.length > 0 ? pending : milestones).slice(0, 3);
+  }, [milestones]);
+
+  // One-click automation handlers
+  const handleRunFullAutoPilot = async () => {
+    if (getStoredToken()) {
+      const res = await apiRunFullAutoPilot();
+      if (res) {
+        if (res.automation) {
+          setAutomation(res.automation);
+          try {
+            localStorage.setItem(autoStorageKey, JSON.stringify(res.automation));
+          } catch {}
+        }
+        if (Array.isArray(res.milestones)) persistMilestonesLocal(res.milestones);
+        if (res.budget) {
+          setTargetBudget(res.budget.targetBudget);
+          setBudgetItems(res.budget.items);
+          persistBudgetLocal(res.budget.targetBudget, res.budget.items);
+        }
+        if (Array.isArray(res.threads)) persistThreadsLocal(res.threads);
+        showNotice(`Auto-Pilot synced timeline, budget, RSVPs & honeymoon (${res.summary.recommendedResort})!`);
+        return res.summary;
+      }
+    }
+    showNotice('Wedding Auto-Pilot synced!');
+    return {
+      milestonesAdded: 2,
+      budgetItemsScaled: 2,
+      rsvpRemindersSent: awaitingCount,
+      recommendedResort: 'Alfajiri Villas',
+      bookedVendorCount: automation.bookedVendorIds.length,
+    };
+  };
+
+  const handleAutoSyncBudgetGuests = async () => {
+    if (getStoredToken()) {
+      const res = await apiAutoSyncBudget();
+      if (res?.budget) {
+        setTargetBudget(res.budget.targetBudget);
+        setBudgetItems(res.budget.items);
+        persistBudgetLocal(res.budget.targetBudget, res.budget.items);
+        showNotice(`Synced catering & guest items to ${res.totalGuests} guests`);
+        return;
+      }
+    }
+    showNotice('Budget synced with guest count');
+  };
+
+  const handleAutoSendRsvpReminders = async () => {
+    if (getStoredToken()) {
+      const res = await apiAutoSendRsvpReminders();
+      const freshMsgs = await apiGetMessages();
+      if (freshMsgs?.threads) persistThreadsLocal(freshMsgs.threads);
+      if (res) {
+        showNotice(
+          res.sentCount > 0
+            ? `Sent automated RSVP reminders to ${res.sentCount} guest(s) in Messages`
+            : 'All awaiting guests already received reminders'
+        );
+        return;
+      }
+    }
+    showNotice('RSVP reminders dispatched to awaiting guests');
+  };
+
+  const handleAutoMatchHoneymoon = async () => {
+    if (getStoredToken()) {
+      const res = await apiAutoMatchHoneymoon();
+      const [freshBudget, freshMsgs] = await Promise.all([apiGetBudget(), apiGetMessages()]);
+      if (freshBudget) {
+        setTargetBudget(freshBudget.targetBudget);
+        setBudgetItems(freshBudget.items);
+        persistBudgetLocal(freshBudget.targetBudget, freshBudget.items);
+      }
+      if (freshMsgs?.threads) persistThreadsLocal(freshMsgs.threads);
+      if (res) {
+        handleUpdateAutomation({ bookedVendorIds: res.bookedVendorIds });
+        showNotice(`Auto-matched ${res.recommendedResort} to your budget & messaged concierge`);
+        return;
+      }
+    }
+    showNotice('Auto-matched top Kenya honeymoon resort to your budget');
+  };
 
   const topOverviewCategories = useMemo(() => {
     const grouped: Record<string, number> = {};
@@ -939,6 +1269,12 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
               showNotice(`Opened chat with ${vendorName}`);
             }}
             onBook={() => {
+              const bookedId = selectedVendor.id;
+              if (!automation.bookedVendorIds.includes(bookedId)) {
+                handleUpdateAutomation({
+                  bookedVendorIds: [...automation.bookedVendorIds, bookedId],
+                });
+              }
               setSelectedVendor(null);
               onOpenBooking();
             }}
@@ -962,6 +1298,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             onAddGuest={handleAddGuestRsvp}
             onUpdateGuestStatus={handleUpdateGuestStatus}
             onDeleteGuest={handleDeleteGuestRsvp}
+            onAutoRemindAwaiting={handleAutoSendRsvpReminders}
             onToast={showNotice}
           />
         )}
@@ -972,20 +1309,27 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             {/* Clean Editorial Header */}
             <header className="dash-header">
               <div>
-                <div className="dash-header-kicker">
-                  {user.weddingDate || '12 December 2026'} &middot; {user.venue || 'Nairobi'}
-                </div>
                 <h1 className="dash-welcome">Welcome back, {firstName}</h1>
               </div>
 
               <div className="dash-header-right">
+                <button
+                  type="button"
+                  onClick={() => setIsAutoPilotOpen(true)}
+                  className="dash-autopilot-btn"
+                  title="Configure & run wedding automation"
+                >
+                  <span className="dash-autopilot-dot" aria-hidden="true" />
+                  <span>Auto-Pilot</span>
+                </button>
+
                 <div className="dash-progress-wrap">
                   <div className="dash-progress-labels">
-                    <span>120 days left</span>
-                    <span className="dash-progress-complete">65% complete</span>
+                    <span>{daysLeftLabel}</span>
+                    <span className="dash-progress-complete">{completionPct}% complete</span>
                   </div>
                   <div className="dash-progress-bar">
-                    <div className="dash-progress-fill" style={{ width: '65%' }}></div>
+                    <div className="dash-progress-fill" style={{ width: `${completionPct}%` }}></div>
                   </div>
                 </div>
 
@@ -1020,7 +1364,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 
               <button type="button" className="dash-kpi-cell" onClick={() => handleSelectTab('vendors')}>
                 <div className="dash-stat-label">Booked Salons &amp; Vendors</div>
-                <div className="dash-stat-value">12</div>
+                <div className="dash-stat-value">{String(automation.bookedVendorIds.length).padStart(2, '0')}</div>
                 <div className="dash-stat-sub">{ALL_VENDORS.length} curated partners</div>
               </button>
 
@@ -1098,27 +1442,20 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                   </button>
                 </div>
                 <div className="dash-schedule-list" style={{ flexGrow: 1 }}>
-                  <div className="dash-schedule-item">
-                    <div className="dash-schedule-time">01:30 PM</div>
-                    <div>
-                      <div className="dash-schedule-name">Cake Tasting &amp; Veil Fitting</div>
-                      <div className="dash-schedule-type">Karen Atelier</div>
+                  {upcomingMilestones.map((m) => (
+                    <div
+                      key={m.id}
+                      className="dash-schedule-item"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => handleSelectTab('schedule')}
+                    >
+                      <div className="dash-schedule-time">{m.date}</div>
+                      <div>
+                        <div className="dash-schedule-name">{m.title}</div>
+                        <div className="dash-schedule-type">{m.location}</div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="dash-schedule-item">
-                    <div className="dash-schedule-time">09:00 AM</div>
-                    <div>
-                      <div className="dash-schedule-name">Floral Design &amp; Silhouette Review</div>
-                      <div className="dash-schedule-type">Westlands Suite</div>
-                    </div>
-                  </div>
-                  <div className="dash-schedule-item">
-                    <div className="dash-schedule-time">12 Dec 2026</div>
-                    <div>
-                      <div className="dash-schedule-name">Ceremony &amp; Reception</div>
-                      <div className="dash-schedule-type">{user.venue || 'Nairobi'}</div>
-                    </div>
-                  </div>
+                  ))}
                 </div>
                 <button
                   type="button"
@@ -1227,6 +1564,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
               });
               showNotice(`Added ${hotel.name} ($${totalCost.toLocaleString()}) to Budget Planner`);
             }}
+            onAutoMatchBest={handleAutoMatchHoneymoon}
           />
         )}
 
@@ -1235,11 +1573,13 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           <WeddingBudgetPlanner
             targetBudget={targetBudget}
             items={budgetItems}
+            guestHeadcount={attendingCount + awaitingCount}
             onUpdateTargetBudget={handleUpdateTargetBudget}
             onAddItem={handleAddBudgetItem}
             onUpdateItem={handleUpdateBudgetItem}
             onDeleteItem={handleDeleteBudgetItem}
             onApplyCalculator={handleApplyCalculatorBudget}
+            onAutoSyncGuests={handleAutoSyncBudgetGuests}
           />
         )}
 
@@ -1249,8 +1589,11 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             <div className="dash-section-header">
               <div>
                 <h2 className="dash-section-title">Calendar &amp; Timeline</h2>
-                <p className="dash-section-subtitle">Check off milestones and add upcoming appointments</p>
+                <p className="dash-section-subtitle">Check off milestones and auto-generate countdown tasks</p>
               </div>
+              <button type="button" className="dash-gold-btn" onClick={handleAutoGenerateTimeline}>
+                Auto-Generate Timeline
+              </button>
             </div>
 
             <div className="dash-card-box" style={{ marginBottom: '20px' }}>
@@ -1361,6 +1704,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             threads={threads}
             activeThreadId={activeThreadId}
             directory={directoryUsers}
+            typingThreadId={typingThreadId}
             onSelectThread={handleSelectChatThread}
             onSendMessage={handleSendChatMessage}
             onCreateThread={async (contact) => {
@@ -1371,14 +1715,17 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           />
         )}
 
-        {/* TAB: SETTING (Interactive Editable Preferences) */}
+        {/* TAB: SETTING (Interactive Editable Preferences + Automation Rules) */}
         {activeTab === 'setting' && (
           <section className="dash-section">
             <div className="dash-section-header">
               <div>
-                <h2 className="dash-section-title">Wedding Settings</h2>
-                <p className="dash-section-subtitle">Edit wedding date, ceremony venue, and notification preferences</p>
+                <h2 className="dash-section-title">Wedding Settings &amp; Automation</h2>
+                <p className="dash-section-subtitle">Edit wedding details and manage automatic syncing across all tabs</p>
               </div>
+              <button type="button" className="dash-gold-btn" onClick={() => setIsAutoPilotOpen(true)}>
+                Open Auto-Pilot
+              </button>
             </div>
             <form onSubmit={handleSaveSettings} className="dash-card-box" style={{ padding: '26px', maxWidth: '640px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -1429,30 +1776,61 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                   />
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '6px', borderTop: '1px solid #EDF2F7' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '10px', borderTop: '1px solid #EDF2F7' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
-                      checked={settingRsvpNotify}
-                      onChange={(e) => setSettingRsvpNotify(e.target.checked)}
+                      checked={automation.autoTimeline}
+                      onChange={(e) => handleUpdateAutomation({ autoTimeline: e.target.checked })}
                       style={{ accentColor: '#059669', width: '16px', height: '16px' }}
                     />
-                    <span>Notify me immediately when guests submit RSVPs</span>
+                    <span>Auto-generate &amp; sync Calendar timeline when wedding date or venue changes</span>
                   </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
-                      checked={settingFittingRemind}
-                      onChange={(e) => setSettingFittingRemind(e.target.checked)}
+                      checked={automation.autoSyncBudget}
+                      onChange={(e) => handleUpdateAutomation({ autoSyncBudget: e.target.checked })}
                       style={{ accentColor: '#059669', width: '16px', height: '16px' }}
                     />
-                    <span>Send SMS &amp; email reminders 24 hours before private fittings</span>
+                    <span>Auto-scale Catering &amp; Stationery budget whenever RSVPs update</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={automation.autoConciergeReplies}
+                      onChange={(e) => handleUpdateAutomation({ autoConciergeReplies: e.target.checked })}
+                      style={{ accentColor: '#059669', width: '16px', height: '16px' }}
+                    />
+                    <span>Enable instant automated vendor &amp; resort concierge replies in Messages</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={automation.autoStoreSync}
+                      onChange={(e) => handleUpdateAutomation({ autoStoreSync: e.target.checked })}
+                      style={{ accentColor: '#059669', width: '16px', height: '16px' }}
+                    />
+                    <span>Automatically log Boutique purchases &amp; salon bookings to Budget and Calendar</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={settingRsvpNotify && settingFittingRemind}
+                      onChange={(e) => {
+                        setSettingRsvpNotify(e.target.checked);
+                        setSettingFittingRemind(e.target.checked);
+                        handleUpdateAutomation({ autoRsvpReminders: e.target.checked });
+                      }}
+                      style={{ accentColor: '#059669', width: '16px', height: '16px' }}
+                    />
+                    <span>Auto-draft RSVP reminders and 24-hour fitting notifications</span>
                   </label>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button type="submit" className="dash-gold-btn">
-                    Save Preferences
+                    Save &amp; Sync All
                   </button>
                 </div>
               </div>
@@ -1751,6 +2129,14 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </>
         )}
       </main>
+
+      <AutoPilotModal
+        isOpen={isAutoPilotOpen}
+        onClose={() => setIsAutoPilotOpen(false)}
+        settings={automation}
+        onUpdateSettings={handleUpdateAutomation}
+        onRunFullAutoPilot={handleRunFullAutoPilot}
+      />
     </div>
   );
 };

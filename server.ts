@@ -27,6 +27,20 @@ import {
   sendChatMessage,
   markThreadRead,
   deleteChatMessage,
+  ensureAutomationSettings,
+  updateAutomationSettings,
+  getUserMilestones,
+  addUserMilestone,
+  toggleUserMilestone,
+  deleteUserMilestone,
+  autoGenerateTimeline,
+  autoSyncBudgetWithHeadcount,
+  autoSendRsvpReminders,
+  autoMatchHoneymoonAndVendors,
+  createSalonBooking,
+  syncOrderToBudgetAndCalendar,
+  generateSmartConciergeReply,
+  runFullAutoPilot,
 } from './src/server/db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -162,6 +176,11 @@ app.put('/api/user/profile', requireAuth, (req: AuthenticatedRequest, res: Respo
       return res.status(404).json({ error: 'User not found' });
     }
 
+    const settings = ensureAutomationSettings(req.userId!);
+    if (settings.autoTimeline && (weddingDate !== undefined || venue !== undefined)) {
+      autoGenerateTimeline(req.userId!);
+    }
+
     return res.json({ user: updatedUser });
   } catch (error: any) {
     console.error('Update profile error:', error);
@@ -187,6 +206,10 @@ app.post('/api/user/rsvps', requireAuth, (req: AuthenticatedRequest, res: Respon
       return res.status(400).json({ error: 'Guest name is required' });
     }
     const rsvp = addUserRsvp(req.userId!, { name, party, event, status });
+    const settings = ensureAutomationSettings(req.userId!);
+    if (settings.autoSyncBudget) {
+      autoSyncBudgetWithHeadcount(req.userId!);
+    }
     return res.status(201).json({ rsvp });
   } catch (error: any) {
     return res.status(500).json({ error: 'Failed to add guest RSVP' });
@@ -197,6 +220,10 @@ app.post('/api/user/rsvps', requireAuth, (req: AuthenticatedRequest, res: Respon
 app.delete('/api/user/rsvps/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     deleteUserRsvp(req.userId!, req.params.id);
+    const settings = ensureAutomationSettings(req.userId!);
+    if (settings.autoSyncBudget) {
+      autoSyncBudgetWithHeadcount(req.userId!);
+    }
     return res.json({ success: true });
   } catch (error: any) {
     return res.status(500).json({ error: 'Failed to delete RSVP' });
@@ -208,6 +235,10 @@ app.patch('/api/user/rsvps/:id/status', requireAuth, (req: AuthenticatedRequest,
   try {
     const { status } = req.body;
     const rsvp = updateRsvpStatus(req.userId!, req.params.id, status);
+    const settings = ensureAutomationSettings(req.userId!);
+    if (settings.autoSyncBudget) {
+      autoSyncBudgetWithHeadcount(req.userId!);
+    }
     return res.json({ rsvp });
   } catch (error: any) {
     return res.status(500).json({ error: 'Failed to update RSVP status' });
@@ -359,6 +390,165 @@ app.delete('/api/user/messages/threads/:threadId/messages/:msgId', requireAuth, 
     return res.json({ success: true });
   } catch (error: any) {
     return res.status(500).json({ error: 'Failed to delete message' });
+  }
+});
+
+app.post('/api/user/messages/threads/:threadId/auto-reply', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const message = generateSmartConciergeReply(req.userId!, req.params.threadId);
+    return res.json({ message });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to generate automated reply' });
+  }
+});
+
+// ================= MILESTONES, BOOKINGS & FULL AUTOMATION ROUTES =================
+
+app.get('/api/user/milestones', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const milestones = getUserMilestones(req.userId!);
+    return res.json({ milestones });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to load milestones' });
+  }
+});
+
+app.post('/api/user/milestones', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { date, title, location, category } = req.body;
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Milestone title is required' });
+    }
+    const milestone = addUserMilestone(req.userId!, { date, title, location, category });
+    return res.status(201).json({ milestone });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to add milestone' });
+  }
+});
+
+app.patch('/api/user/milestones/:id/toggle', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const milestone = toggleUserMilestone(req.userId!, req.params.id);
+    if (!milestone) {
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+    return res.json({ milestone });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to update milestone' });
+  }
+});
+
+app.delete('/api/user/milestones/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    deleteUserMilestone(req.userId!, req.params.id);
+    return res.json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to delete milestone' });
+  }
+});
+
+app.post('/api/user/milestones/auto-generate', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = autoGenerateTimeline(req.userId!);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to auto-generate timeline' });
+  }
+});
+
+app.get('/api/user/automation', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const settings = ensureAutomationSettings(req.userId!);
+    return res.json({ settings });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to load automation settings' });
+  }
+});
+
+app.put('/api/user/automation', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const settings = updateAutomationSettings(req.userId!, req.body || {});
+    return res.json({ settings });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to save automation settings' });
+  }
+});
+
+app.post('/api/user/automation/run-all', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = runFullAutoPilot(req.userId!);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to run full automation' });
+  }
+});
+
+app.post('/api/user/automation/sync-budget', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = autoSyncBudgetWithHeadcount(req.userId!);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to sync budget' });
+  }
+});
+
+app.post('/api/user/automation/rsvp-reminders', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = autoSendRsvpReminders(req.userId!);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to send RSVP reminders' });
+  }
+});
+
+app.post('/api/user/automation/match-honeymoon', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = autoMatchHoneymoonAndVendors(req.userId!);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to match honeymoon and vendors' });
+  }
+});
+
+app.post('/api/user/bookings', (req: AuthenticatedRequest, res: Response) => {
+  try {
+    let userId: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET) as { userId: string };
+        userId = decoded.userId;
+      } catch {}
+    }
+
+    const { salon, fullName, email, phone, weddingDate, notes } = req.body;
+    if (!salon || !fullName || !email) {
+      return res.status(400).json({ error: 'Salon, name, and email are required' });
+    }
+    const booking = createSalonBooking(userId, {
+      salon: String(salon),
+      fullName: String(fullName),
+      email: String(email),
+      phone: String(phone || ''),
+      weddingDate: String(weddingDate || 'Upcoming'),
+      notes: notes ? String(notes) : '',
+    });
+    return res.status(201).json(booking);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to save booking' });
+  }
+});
+
+app.post('/api/user/orders/sync', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Order items required' });
+    }
+    const result = syncOrderToBudgetAndCalendar(req.userId!, items);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to sync boutique order' });
   }
 });
 
