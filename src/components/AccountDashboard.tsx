@@ -1,7 +1,33 @@
-import React, { useState, useMemo } from 'react';
-import { UserProfile } from '../types';
+import React, { useState, useMemo, useEffect } from 'react';
+import { UserProfile, BudgetItem } from '../types';
 import { ALL_VENDORS, VendorItem } from '../data/vendors';
 import { VendorProfilePage } from './VendorProfilePage';
+import { WeddingBudgetPlanner } from './WeddingBudgetPlanner';
+import {
+  apiGetBudget,
+  apiUpdateTargetBudget,
+  apiAddBudgetItem,
+  apiUpdateBudgetItem,
+  apiDeleteBudgetItem,
+  apiApplyCalculatorBudget,
+  apiGetRsvps,
+  apiAddRsvp,
+  apiUpdateRsvpStatus,
+  apiDeleteRsvp,
+  apiUpdateProfile,
+  apiGetMessages,
+  apiCreateOrGetThread,
+  apiSendMessage,
+  apiMarkThreadRead,
+  apiDeleteChatMessage,
+  ChatThreadItem,
+  DirectoryUser,
+  getStoredToken,
+} from '../services/api';
+import { InvitationsSuite, GuestRSVP } from './InvitationsSuite';
+import { HoneymoonExplorer } from './HoneymoonExplorer';
+import { WhatsAppMessenger } from './WhatsAppMessenger';
+import { HoneymoonHotel } from '../data/honeymoonHotels';
 
 interface AccountDashboardProps {
   user: UserProfile;
@@ -11,13 +37,45 @@ interface AccountDashboardProps {
   onUpdateUser?: (updated: UserProfile) => void;
 }
 
-interface GuestRSVP {
+interface TimelineMilestone {
   id: string;
-  name: string;
-  party: number;
-  event: 'Wedding' | 'Bridal Shower' | 'Both';
-  status: 'Attending' | 'Awaiting' | 'Declined';
+  date: string;
+  title: string;
+  location: string;
+  completed: boolean;
 }
+
+const VendorCardImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
+  const [isPortrait, setIsPortrait] = useState(false);
+
+  return (
+    <div className="dash-vendor-img-wrap">
+      {isPortrait && (
+        <img
+          src={src}
+          alt=""
+          aria-hidden="true"
+          className="dash-vendor-img-bg"
+          referrerPolicy="no-referrer"
+        />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        className={`dash-vendor-img ${isPortrait ? 'dash-vendor-img-contain' : ''}`}
+        referrerPolicy="no-referrer"
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if (img.naturalHeight > img.naturalWidth) {
+            setIsPortrait(true);
+          } else {
+            setIsPortrait(false);
+          }
+        }}
+      />
+    </div>
+  );
+};
 
 export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   user,
@@ -26,11 +84,15 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   onOpenBooking,
   onUpdateUser,
 }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'vendors' | 'booking' | 'budget' | 'schedule' | 'messages' | 'setting' | 'profile' | 'invitations'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'vendors' | 'honeymoon' | 'budget' | 'schedule' | 'messages' | 'setting' | 'profile' | 'invitations'>('dashboard');
   const [vendorPage, setVendorPage] = useState<number>(1);
   const [selectedVendor, setSelectedVendor] = useState<VendorItem | null>(null);
-  const [invitationSubTab, setInvitationSubTab] = useState<'all' | 'shower' | 'wedding' | 'rsvp'>('all');
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+
+  const showNotice = (msg: string) => {
+    setCopyFeedback(msg);
+    setTimeout(() => setCopyFeedback((curr) => (curr === msg ? null : curr)), 2800);
+  };
 
   // Profile management states
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -44,6 +106,17 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [showCuratedAvatars, setShowCuratedAvatars] = useState(false);
 
+  // Wedding settings state (interactive)
+  const [settingCapacity, setSettingCapacity] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aura_guest_capacity') || '184';
+    } catch {
+      return '184';
+    }
+  });
+  const [settingRsvpNotify, setSettingRsvpNotify] = useState<boolean>(true);
+  const [settingFittingRemind, setSettingFittingRemind] = useState<boolean>(true);
+
   React.useEffect(() => {
     setProfileName(user.name);
     setProfileEmail(user.email);
@@ -54,25 +127,32 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     setProfileAvatar(user.avatarUrl);
   }, [user]);
 
+  const syncProfileChanges = async (updated: UserProfile) => {
+    if (onUpdateUser) onUpdateUser(updated);
+    if (getStoredToken()) {
+      try {
+        await apiUpdateProfile(updated);
+      } catch {}
+    }
+  };
+
   const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
-      reader.onloadend = () => {
+      reader.onloadend = async () => {
         const result = reader.result as string;
         setProfileAvatar(result);
-        if (onUpdateUser) {
-          onUpdateUser({
-            ...user,
-            name: profileName,
-            email: profileEmail,
-            role: profileRole,
-            weddingDate: profileWeddingDate,
-            partnerName: profilePartner,
-            venue: profileVenue,
-            avatarUrl: result,
-          });
-        }
+        await syncProfileChanges({
+          ...user,
+          name: profileName,
+          email: profileEmail,
+          role: profileRole,
+          weddingDate: profileWeddingDate,
+          partnerName: profilePartner,
+          venue: profileVenue,
+          avatarUrl: result,
+        });
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);
       };
@@ -80,26 +160,38 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (onUpdateUser) {
-      onUpdateUser({
-        ...user,
-        name: profileName.trim() || user.name,
-        email: profileEmail.trim() || user.email,
-        role: profileRole,
-        weddingDate: profileWeddingDate,
-        partnerName: profilePartner,
-        venue: profileVenue,
-        avatarUrl: profileAvatar,
-      });
-    }
+    await syncProfileChanges({
+      ...user,
+      name: profileName.trim() || user.name,
+      email: profileEmail.trim() || user.email,
+      role: profileRole,
+      weddingDate: profileWeddingDate,
+      partnerName: profilePartner,
+      venue: profileVenue,
+      avatarUrl: profileAvatar,
+    });
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
   };
 
-  // Guests RSVP sample list
-  const [guests, setGuests] = useState<GuestRSVP[]>([
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      localStorage.setItem('aura_guest_capacity', settingCapacity);
+    } catch {}
+    await syncProfileChanges({
+      ...user,
+      weddingDate: profileWeddingDate.trim() || user.weddingDate,
+      venue: profileVenue.trim() || user.venue,
+      partnerName: profilePartner.trim() || user.partnerName,
+    });
+    showNotice('Wedding preferences saved!');
+  };
+
+  // Guests RSVP list (SQLite + localStorage fallback)
+  const DEFAULT_GUESTS: GuestRSVP[] = [
     { id: '1', name: 'Wanjiku & Brian Kamau', party: 2, event: 'Both', status: 'Attending' },
     { id: '2', name: 'Dr. Amina Mohamed', party: 1, event: 'Wedding', status: 'Attending' },
     { id: '3', name: 'David & Sharon Omondi', party: 2, event: 'Wedding', status: 'Attending' },
@@ -107,34 +199,576 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
     { id: '5', name: 'Kevin Mutua', party: 2, event: 'Wedding', status: 'Awaiting' },
     { id: '6', name: 'Faith Chebet', party: 1, event: 'Bridal Shower', status: 'Awaiting' },
     { id: '7', name: 'Marcus Otieno', party: 1, event: 'Wedding', status: 'Declined' },
-  ]);
+  ];
 
-  const [newGuestName, setNewGuestName] = useState('');
-  const [newGuestEvent, setNewGuestEvent] = useState<'Wedding' | 'Bridal Shower' | 'Both'>('Wedding');
+  const rsvpStorageKey = `aura_rsvps_${user.email}`;
+  const [guests, setGuests] = useState<GuestRSVP[]>(() => {
+    try {
+      const saved = localStorage.getItem(rsvpStorageKey);
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return DEFAULT_GUESTS;
+  });
 
-  const handleAddGuest = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newGuestName.trim()) return;
-    const newG: GuestRSVP = {
-      id: String(Date.now()),
-      name: newGuestName.trim(),
-      party: 1,
-      event: newGuestEvent,
-      status: 'Awaiting',
+  useEffect(() => {
+    let active = true;
+    if (getStoredToken()) {
+      apiGetRsvps().then((rows) => {
+        if (active && Array.isArray(rows) && rows.length > 0) {
+          const mapped: GuestRSVP[] = rows.map((r: any) => ({
+            id: String(r.id),
+            name: r.name,
+            party: Number(r.party || 1),
+            event: (r.event as GuestRSVP['event']) || 'Wedding',
+            status: (r.status as GuestRSVP['status']) || 'Awaiting',
+          }));
+          setGuests(mapped);
+          try {
+            localStorage.setItem(rsvpStorageKey, JSON.stringify(mapped));
+          } catch {}
+        }
+      });
+    }
+    return () => {
+      active = false;
     };
-    setGuests([newG, ...guests]);
-    setNewGuestName('');
+  }, [rsvpStorageKey]);
+
+  const persistGuests = (next: GuestRSVP[]) => {
+    setGuests(next);
+    try {
+      localStorage.setItem(rsvpStorageKey, JSON.stringify(next));
+    } catch {}
   };
 
-  const handleCopyLink = (type: string) => {
-    setCopyFeedback(`${type} invitation link copied!`);
-    setTimeout(() => setCopyFeedback(null), 2500);
+  const handleAddGuestRsvp = async (guest: { name: string; party: number; event: GuestRSVP['event']; status?: GuestRSVP['status'] }) => {
+    const initialStatus: GuestRSVP['status'] = guest.status || 'Awaiting';
+    const tempId = 'rsvp_' + Date.now();
+    const optimistic: GuestRSVP = { id: tempId, name: guest.name, party: guest.party, event: guest.event, status: initialStatus };
+    const next = [optimistic, ...guests];
+    persistGuests(next);
+    showNotice(`Added ${guest.name} (${initialStatus})`);
+
+    if (getStoredToken()) {
+      try {
+        const saved = await apiAddRsvp({ name: guest.name, party: guest.party, event: guest.event, status: initialStatus });
+        if (saved?.id) {
+          setGuests((prev) => {
+            const updated = prev.map((g) => (g.id === tempId ? { ...g, id: String(saved.id) } : g));
+            try {
+              localStorage.setItem(rsvpStorageKey, JSON.stringify(updated));
+            } catch {}
+            return updated;
+          });
+        }
+      } catch {}
+    }
+  };
+
+  const handleUpdateGuestStatus = async (id: string, status: GuestRSVP['status']) => {
+    const next = guests.map((g) => (g.id === id ? { ...g, status } : g));
+    persistGuests(next);
+    showNotice(`Updated RSVP status to ${status}`);
+    if (getStoredToken()) {
+      try {
+        await apiUpdateRsvpStatus(id, status);
+      } catch {}
+    }
+  };
+
+  const handleDeleteGuestRsvp = async (id: string) => {
+    const next = guests.filter((g) => g.id !== id);
+    persistGuests(next);
+    showNotice('Removed guest from list');
+    if (getStoredToken()) {
+      try {
+        await apiDeleteRsvp(id);
+      } catch {}
+    }
+  };
+
+  // Interactive WhatsApp-Style Messages (SQLite + real-time polling + localStorage fallback)
+  const msgStorageKey = `aura_whatsapp_threads_${user.email}`;
+  const DEFAULT_THREADS: ChatThreadItem[] = [
+    {
+      id: 't1',
+      peerEmail: 'david.kamau@aura.co.ke',
+      contact: profilePartner || 'David Kamau',
+      role: 'Groom · Partner',
+      initial: (profilePartner || 'D').charAt(0).toUpperCase(),
+      color: '#059669',
+      statusText: 'Online',
+      unreadCount: 1,
+      messages: [
+        {
+          id: 'm1',
+          sender: 'them',
+          type: 'text',
+          text: 'Hey love! Just checked out Alfajiri Villas in Diani and The Ridge Cabin — which one feels more like our vibe?',
+          time: '09:42 AM',
+          status: 'read',
+        },
+        {
+          id: 'm1b',
+          sender: 'them',
+          type: 'image',
+          text: 'Look at this sunset view by the pool for our honeymoon shortlist.',
+          imageData: '/images/real-wedding-ravello.jpg',
+          time: '09:43 AM',
+          status: 'read',
+        },
+      ],
+    },
+    {
+      id: 't2',
+      peerEmail: 'elena.vance@aura.co.ke',
+      contact: 'Elena Vance',
+      role: 'Lead Bridal Stylist',
+      initial: 'E',
+      color: '#C89D35',
+      avatarUrl: '/images/real-wedding-paris.jpg',
+      statusText: 'Last seen today at 2:15 PM',
+      unreadCount: 0,
+      messages: [
+        {
+          id: 'm2',
+          sender: 'them',
+          type: 'text',
+          text: 'Your silk tulle veil has arrived from our Paris atelier! Share any inspiration photos with me anytime.',
+          time: 'Yesterday',
+          status: 'read',
+        },
+      ],
+    },
+    {
+      id: 't3',
+      peerEmail: 'wanjiku.events@aura.co.ke',
+      contact: 'Wanjiku Events',
+      role: 'Wedding Coordinator',
+      initial: 'W',
+      color: '#0284C7',
+      statusText: 'Online',
+      unreadCount: 0,
+      messages: [
+        {
+          id: 'm3',
+          sender: 'them',
+          type: 'text',
+          text: 'Floral moodboard for Karen Blixen Coffee Garden is updated. Let me know what you think!',
+          time: '2 days ago',
+          status: 'read',
+        },
+      ],
+    },
+  ];
+
+  const [threads, setThreads] = useState<ChatThreadItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(msgStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((t) => t && Array.isArray(t.messages))) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return DEFAULT_THREADS;
+  });
+  const [directoryUsers, setDirectoryUsers] = useState<DirectoryUser[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => threads[0]?.id || 't1');
+
+  const persistThreadsLocal = (next: ChatThreadItem[]) => {
+    setThreads(next);
+    try {
+      localStorage.setItem(msgStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+
+  useEffect(() => {
+    let active = true;
+    const syncMessages = async () => {
+      if (!getStoredToken()) return;
+      const res = await apiGetMessages();
+      if (active && res && Array.isArray(res.threads) && res.threads.length > 0) {
+        persistThreadsLocal(res.threads);
+        setDirectoryUsers(res.directory || []);
+        setActiveThreadId((curr) => (res.threads.some((t) => t.id === curr) ? curr : res.threads[0].id));
+      }
+    };
+    syncMessages();
+    const timer = setInterval(syncMessages, 3500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [msgStorageKey]);
+
+  const handleSelectChatThread = async (threadId: string) => {
+    setActiveThreadId(threadId);
+    setThreads((prev) => {
+      const updated = prev.map((t) => (t.id === threadId ? { ...t, unreadCount: 0 } : t));
+      try {
+        localStorage.setItem(msgStorageKey, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+    if (getStoredToken()) {
+      await apiMarkThreadRead(threadId);
+    }
+  };
+
+  const handleSendChatMessage = async (
+    threadId: string,
+    payload: { type: 'text' | 'image'; text: string; imageData?: string; replyTo?: { sender: string; text: string } }
+  ) => {
+    const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const tempId = 'msg_' + Date.now();
+    const optimistic = {
+      id: tempId,
+      sender: 'me' as const,
+      type: payload.type,
+      text: payload.text,
+      imageData: payload.imageData,
+      replyTo: payload.replyTo,
+      time: nowLabel,
+      status: 'delivered' as const,
+    };
+
+    setThreads((prev) => {
+      const next = prev.map((t) =>
+        t.id === threadId ? { ...t, messages: [...(t.messages || []), optimistic] } : t
+      );
+      try {
+        localStorage.setItem(msgStorageKey, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (getStoredToken()) {
+      try {
+        const saved = await apiSendMessage(threadId, { ...payload, timeLabel: nowLabel });
+        if (saved) {
+          setThreads((prev) => {
+            const next = prev.map((t) =>
+              t.id === threadId
+                ? { ...t, messages: (t.messages || []).map((m) => (m.id === tempId ? saved : m)) }
+                : t
+            );
+            try {
+              localStorage.setItem(msgStorageKey, JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+        }
+      } catch {}
+    }
+  };
+
+  const handleCreateOrOpenThread = async (contact: {
+    peerUserId?: string;
+    peerEmail?: string;
+    contactName: string;
+    contactRole?: string;
+    avatarColor?: string;
+    avatarUrl?: string;
+    initialGreeting?: string;
+  }): Promise<string> => {
+    const existingLocal = threads.find(
+      (t) =>
+        (contact.peerUserId && t.peerUserId === contact.peerUserId) ||
+        t.contact.toLowerCase() === contact.contactName.toLowerCase()
+    );
+
+    if (getStoredToken()) {
+      const serverThread = await apiCreateOrGetThread(contact);
+      if (serverThread) {
+        const withoutDup = threads.filter((t) => t.id !== serverThread.id);
+        persistThreadsLocal([serverThread, ...withoutDup]);
+        setActiveThreadId(serverThread.id);
+        return serverThread.id;
+      }
+    }
+
+    if (existingLocal) {
+      setActiveThreadId(existingLocal.id);
+      return existingLocal.id;
+    }
+
+    const newThread: ChatThreadItem = {
+      id: 'thr_' + Date.now(),
+      peerUserId: contact.peerUserId,
+      peerEmail: contact.peerEmail,
+      contact: contact.contactName,
+      role: contact.contactRole || 'Wedding Contact',
+      initial: contact.contactName.charAt(0).toUpperCase(),
+      color: contact.avatarColor || '#059669',
+      avatarUrl: contact.avatarUrl,
+      statusText: 'Online',
+      unreadCount: 0,
+      messages: contact.initialGreeting
+        ? [
+            {
+              id: 'm_init_' + Date.now(),
+              sender: 'them',
+              type: 'text',
+              text: contact.initialGreeting,
+              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              status: 'read',
+            },
+          ]
+        : [],
+    };
+    persistThreadsLocal([newThread, ...threads]);
+    setActiveThreadId(newThread.id);
+    return newThread.id;
+  };
+
+  const handleDeleteChatMessage = async (threadId: string, msgId: string) => {
+    persistThreadsLocal(
+      threads.map((t) =>
+        t.id === threadId ? { ...t, messages: t.messages.filter((m) => m.id !== msgId) } : t
+      )
+    );
+    if (getStoredToken()) {
+      await apiDeleteChatMessage(threadId, msgId);
+    }
+  };
+
+  // Interactive Timeline / Calendar Milestones
+  const timelineStorageKey = `aura_timeline_${user.email}`;
+  const DEFAULT_MILESTONES: TimelineMilestone[] = [
+    { id: 'ms1', date: 'Sat · 01:30 PM', title: 'Cake Tasting & Veil Fitting', location: 'Karen Atelier', completed: false },
+    { id: 'ms2', date: 'Tue · 09:00 AM', title: 'Floral Design & Silhouette Review', location: 'Westlands Suite', completed: false },
+    { id: 'ms3', date: '14 Nov 2026', title: 'Bridal Shower · Champagne & Pearls', location: 'Karen Country Club', completed: false },
+    { id: 'ms4', date: user.weddingDate || '12 Dec 2026', title: 'Official Wedding Ceremony', location: user.venue || 'Karen Blixen Coffee Garden, Nairobi', completed: false },
+  ];
+  const [milestones, setMilestones] = useState<TimelineMilestone[]>(() => {
+    try {
+      const saved = localStorage.getItem(timelineStorageKey);
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return DEFAULT_MILESTONES;
+  });
+  const [newMilestoneTitle, setNewMilestoneTitle] = useState('');
+  const [newMilestoneDate, setNewMilestoneDate] = useState('');
+  const [newMilestoneLocation, setNewMilestoneLocation] = useState('');
+
+  const persistMilestones = (next: TimelineMilestone[]) => {
+    setMilestones(next);
+    try {
+      localStorage.setItem(timelineStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+
+  const handleToggleMilestone = (id: string) => {
+    persistMilestones(milestones.map((m) => (m.id === id ? { ...m, completed: !m.completed } : m)));
+  };
+
+  const handleAddMilestone = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMilestoneTitle.trim()) return;
+    const item: TimelineMilestone = {
+      id: 'ms_' + Date.now(),
+      date: newMilestoneDate.trim() || 'Upcoming',
+      title: newMilestoneTitle.trim(),
+      location: newMilestoneLocation.trim() || 'Nairobi',
+      completed: false,
+    };
+    persistMilestones([item, ...milestones]);
+    setNewMilestoneTitle('');
+    setNewMilestoneDate('');
+    setNewMilestoneLocation('');
+    showNotice('Milestone added to your wedding timeline');
+  };
+
+  const handleDeleteMilestone = (id: string) => {
+    persistMilestones(milestones.filter((m) => m.id !== id));
   };
 
   const attendingCount = guests.filter((g) => g.status === 'Attending').reduce((acc, g) => acc + g.party, 0);
   const awaitingCount = guests.filter((g) => g.status === 'Awaiting').reduce((acc, g) => acc + g.party, 0);
+  const pendingMilestoneCount = milestones.filter((m) => !m.completed).length;
 
   const firstName = user.name.split(' ')[0] || 'Alexandra';
+
+  // Wedding Budget Planner State (persisted via SQLite API + localStorage fallback)
+  const DEFAULT_BUDGET_ITEMS: BudgetItem[] = [
+    { id: 'b1', name: 'Catering & Reception', category: 'Venue & Catering', unitPrice: 150, quantity: 120, allocated: 18000, spent: 6000, status: 'Deposit' },
+    { id: 'b2', name: 'Venue Hire', category: 'Venue & Catering', unitPrice: 4500, quantity: 1, allocated: 4500, spent: 2500, status: 'Deposit' },
+    { id: 'b3', name: 'Couture Gown & Veil', category: 'Attire', unitPrice: 6500, quantity: 1, allocated: 6500, spent: 6500, status: 'Paid' },
+    { id: 'b4', name: 'Photography & Video', category: 'Media', unitPrice: 4800, quantity: 1, allocated: 4800, spent: 1500, status: 'Deposit' },
+    { id: 'b5', name: 'Florals & Decor', category: 'Decor', unitPrice: 4200, quantity: 1, allocated: 4200, spent: 1200, status: 'Deposit' },
+    { id: 'b6', name: 'Jewelry & Rings', category: 'Accessories', unitPrice: 3200, quantity: 1, allocated: 3200, spent: 3200, status: 'Paid' },
+    { id: 'b7', name: 'Music & MC', category: 'Entertainment', unitPrice: 2200, quantity: 1, allocated: 2200, spent: 0, status: 'Pending' },
+    { id: 'b8', name: 'Invitations & Cake', category: 'Stationery & Cake', unitPrice: 1800, quantity: 1, allocated: 1800, spent: 500, status: 'Deposit' },
+  ];
+
+  const budgetStorageKey = `aura_budget_${user.email}`;
+  const [targetBudget, setTargetBudget] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(budgetStorageKey);
+      if (saved) return JSON.parse(saved).targetBudget ?? 45200;
+    } catch {}
+    return 45200;
+  });
+
+  const [budgetItems, setBudgetItems] = useState<BudgetItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(budgetStorageKey);
+      if (saved) return JSON.parse(saved).items ?? DEFAULT_BUDGET_ITEMS;
+    } catch {}
+    return DEFAULT_BUDGET_ITEMS;
+  });
+
+  useEffect(() => {
+    let active = true;
+    apiGetBudget().then((data) => {
+      if (active && data) {
+        setTargetBudget(data.targetBudget);
+        setBudgetItems(data.items);
+        try {
+          localStorage.setItem(budgetStorageKey, JSON.stringify(data));
+        } catch {}
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user.email, budgetStorageKey]);
+
+  const persistBudgetLocal = (nextTarget: number, nextItems: BudgetItem[]) => {
+    try {
+      localStorage.setItem(budgetStorageKey, JSON.stringify({ targetBudget: nextTarget, items: nextItems }));
+    } catch {}
+  };
+
+  const handleUpdateTargetBudget = async (val: number) => {
+    setTargetBudget(val);
+    persistBudgetLocal(val, budgetItems);
+    await apiUpdateTargetBudget(val);
+    setCopyFeedback('Target budget updated');
+    setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleAddBudgetItem = async (item: { name: string; category: string; unitPrice: number; quantity: number; spent: number }) => {
+    const allocated = item.unitPrice * item.quantity;
+    const status: BudgetItem['status'] = item.spent >= allocated && allocated > 0 ? 'Paid' : item.spent > 0 ? 'Deposit' : 'Pending';
+    const tempItem: BudgetItem = {
+      id: 'b_' + Date.now(),
+      name: item.name,
+      category: item.category,
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+      allocated,
+      spent: item.spent,
+      status,
+    };
+    const next = [...budgetItems, tempItem];
+    setBudgetItems(next);
+    persistBudgetLocal(targetBudget, next);
+
+    const saved = await apiAddBudgetItem({ ...item, status });
+    if (saved) {
+      setBudgetItems((prev) => {
+        const updated = prev.map((x) => (x.id === tempItem.id ? saved : x));
+        persistBudgetLocal(targetBudget, updated);
+        return updated;
+      });
+    }
+  };
+
+  const handleUpdateBudgetItem = async (id: string, updates: Partial<BudgetItem>) => {
+    const targetItem = budgetItems.find((i) => i.id === id);
+    if (!targetItem) return;
+
+    const unitPrice = updates.unitPrice !== undefined ? updates.unitPrice : targetItem.unitPrice;
+    const quantity = updates.quantity !== undefined ? updates.quantity : targetItem.quantity;
+    const allocated = unitPrice * quantity;
+    const spent = updates.spent !== undefined ? updates.spent : targetItem.spent;
+    const status: BudgetItem['status'] = updates.status
+      ? updates.status
+      : spent >= allocated && allocated > 0
+      ? 'Paid'
+      : spent > 0
+      ? 'Deposit'
+      : 'Pending';
+
+    const updatedItemPayload: Partial<BudgetItem> = { ...updates, unitPrice, quantity, spent, status };
+
+    setBudgetItems((prev) => {
+      const next = prev.map((item) =>
+        item.id === id ? { ...item, ...updates, unitPrice, quantity, allocated, spent, status } : item
+      );
+      persistBudgetLocal(targetBudget, next);
+      return next;
+    });
+
+    await apiUpdateBudgetItem(id, updatedItemPayload);
+  };
+
+  const handleDeleteBudgetItem = async (id: string) => {
+    const next = budgetItems.filter((i) => i.id !== id);
+    setBudgetItems(next);
+    persistBudgetLocal(targetBudget, next);
+    await apiDeleteBudgetItem(id);
+  };
+
+  const handleApplyCalculatorBudget = async (
+    newTarget: number,
+    newItems: Array<{ name: string; category: string; unitPrice: number; quantity: number }>
+  ) => {
+    const localItems: BudgetItem[] = newItems.map((it, idx) => ({
+      id: `b_calc_${Date.now()}_${idx}`,
+      name: it.name,
+      category: it.category,
+      unitPrice: it.unitPrice,
+      quantity: it.quantity,
+      allocated: it.unitPrice * it.quantity,
+      spent: 0,
+      status: 'Pending',
+    }));
+    setTargetBudget(newTarget);
+    setBudgetItems(localItems);
+    persistBudgetLocal(newTarget, localItems);
+
+    const serverRes = await apiApplyCalculatorBudget(newTarget, newItems);
+    if (serverRes) {
+      setTargetBudget(serverRes.targetBudget);
+      setBudgetItems(serverRes.items);
+      persistBudgetLocal(serverRes.targetBudget, serverRes.items);
+    }
+    setCopyFeedback('Estimated budget applied to your planner!');
+    setTimeout(() => setCopyFeedback(null), 3000);
+  };
+
+  const totalBudgetEstimated = useMemo(() => budgetItems.reduce((acc, i) => acc + i.allocated, 0), [budgetItems]);
+  const totalBudgetPaid = useMemo(() => budgetItems.reduce((acc, i) => acc + i.spent, 0), [budgetItems]);
+  const budgetCommittedPct = targetBudget > 0 ? Math.min(100, Math.round((totalBudgetEstimated / targetBudget) * 100)) : 0;
+
+  const topOverviewCategories = useMemo(() => {
+    const grouped: Record<string, number> = {};
+    budgetItems.forEach((i) => {
+      grouped[i.category] = (grouped[i.category] || 0) + i.allocated;
+    });
+    const colors = ['bar-gold', 'bar-blue', 'bar-pink'];
+    return Object.entries(grouped)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([name, val], idx) => ({
+        name,
+        allocated: val,
+        pct: totalBudgetEstimated > 0 ? Math.round((val / totalBudgetEstimated) * 100) : 0,
+        colorClass: colors[idx % colors.length],
+      }));
+  }, [budgetItems, totalBudgetEstimated]);
+
+  const pieGradient = useMemo(() => {
+    const p1 = topOverviewCategories[0]?.pct ?? 45;
+    const p2 = topOverviewCategories[1]?.pct ?? 30;
+    const stop1 = Math.min(100, p1);
+    const stop2 = Math.min(100, p1 + p2);
+    return `conic-gradient(#C89D35 0% ${stop1}%, #60A5FA ${stop1}% ${stop2}%, #F472B6 ${stop2}% 100%)`;
+  }, [topOverviewCategories]);
 
   const currentVendors = useMemo(() => {
     const start = (vendorPage - 1) * 4;
@@ -148,20 +782,19 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 
   return (
     <div className="dash-container">
-      {/* LEFT SIDEBAR (matches Screenshot 33) */}
+      {/* LEFT SIDEBAR */}
       <aside className="dash-sidebar">
         <div className="dash-logo-box" onClick={onBackToStore} title="Return to Boutique">
           <div className="dash-logo-title">AURA BRIDAL</div>
-          <div className="dash-logo-subtitle">ATELIER NAIROBI</div>
+          <div className="dash-logo-subtitle">Nairobi</div>
         </div>
 
-        <div className="dash-menu-kicker">MAIN MENU</div>
         <nav className="dash-nav-list">
           <button
             className={`dash-nav-btn ${activeTab === 'dashboard' && !selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('dashboard')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="3" y="3" width="7" height="7" rx="1.5" />
               <rect x="14" y="3" width="7" height="7" rx="1.5" />
               <rect x="14" y="14" width="7" height="7" rx="1.5" />
@@ -171,10 +804,21 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
+            className={`dash-nav-btn ${activeTab === 'budget' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('budget')}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <line x1="2" y1="10" x2="22" y2="10" />
+            </svg>
+            <span>Budget Planner</span>
+          </button>
+
+          <button
             className={`dash-nav-btn ${activeTab === 'vendors' || selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('vendors')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
               <line x1="3" y1="6" x2="21" y2="6" />
               <path d="M16 10a4 4 0 0 1-8 0" />
@@ -183,32 +827,39 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'booking' && !selectedVendor ? 'active' : ''}`}
-            onClick={() => handleSelectTab('booking')}
+            className={`dash-nav-btn ${activeTab === 'invitations' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('invitations')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <circle cx="12" cy="12" r="10" />
-              <polyline points="12 6 12 12 16 14" />
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
+              <polyline points="22,6 12,13 2,6" />
             </svg>
-            <span>Booking</span>
+            <span>Invitations</span>
           </button>
 
           <button
-            className={`dash-nav-btn ${activeTab === 'budget' && !selectedVendor ? 'active' : ''}`}
-            onClick={() => handleSelectTab('budget')}
+            className={`dash-nav-btn ${activeTab === 'honeymoon' && !selectedVendor ? 'active' : ''}`}
+            onClick={() => handleSelectTab('honeymoon')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <rect x="2" y="5" width="20" height="14" rx="2" />
-              <line x1="2" y1="10" x2="22" y2="10" />
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="M4.93 4.93l1.41 1.41" />
+              <path d="M17.66 17.66l1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="M6.34 17.66l-1.41 1.41" />
+              <path d="M19.07 4.93l-1.41 1.41" />
             </svg>
-            <span>Budget Planner</span>
+            <span>Honeymoon</span>
           </button>
 
           <button
             className={`dash-nav-btn ${activeTab === 'schedule' && !selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('schedule')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
               <line x1="16" y1="2" x2="16" y2="6" />
               <line x1="8" y1="2" x2="8" y2="6" />
@@ -221,7 +872,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             className={`dash-nav-btn ${activeTab === 'messages' && !selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('messages')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
             <span>Messages</span>
@@ -231,18 +882,18 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
             className={`dash-nav-btn ${activeTab === 'setting' && !selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('setting')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
-            <span>Setting</span>
+            <span>Settings</span>
           </button>
 
           <button
             className={`dash-nav-btn ${activeTab === 'profile' && !selectedVendor ? 'active' : ''}`}
             onClick={() => handleSelectTab('profile')}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
               <circle cx="12" cy="7" r="4" />
             </svg>
@@ -251,8 +902,15 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
         </nav>
 
         <div className="dash-sidebar-footer">
-          <button className="dash-logout-btn" onClick={onLogout}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <button type="button" className="dash-store-btn" onClick={onBackToStore}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M19 12H5" />
+              <polyline points="12 19 5 12 12 5" />
+            </svg>
+            <span>Back to Boutique</span>
+          </button>
+          <button type="button" className="dash-logout-btn" onClick={onLogout}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
               <polyline points="16 17 21 12 16 7" />
               <line x1="21" y1="12" x2="9" y2="12" />
@@ -268,11 +926,17 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           <VendorProfilePage
             vendor={selectedVendor}
             onBack={() => setSelectedVendor(null)}
-            onMessage={(vendorName) => {
+            onMessage={async (vendorName) => {
+              await handleCreateOrOpenThread({
+                contactName: vendorName,
+                contactRole: selectedVendor.category,
+                avatarColor: '#059669',
+                avatarUrl: selectedVendor.image,
+                initialGreeting: `Hello ${firstName}! Thank you for reaching out to ${vendorName}. How can we help bring your wedding vision to life?`,
+              });
               setSelectedVendor(null);
               setActiveTab('messages');
-              setCopyFeedback(`Connected with ${vendorName} in your concierge messages!`);
-              setTimeout(() => setCopyFeedback(null), 3000);
+              showNotice(`Opened chat with ${vendorName}`);
             }}
             onBook={() => {
               setSelectedVendor(null);
@@ -281,340 +945,216 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           />
         ) : (
           <>
-            {/* Top Header Bar */}
-            <header className="dash-header">
-          <div>
-            <h1 className="dash-welcome">Welcome back, {firstName}</h1>
-            <div className="dash-progress-wrap">
-              <div className="dash-progress-labels">
-                <span>120 days left</span>
-                <span>65% complete</span>
-              </div>
-              <div className="dash-progress-bar">
-                <div className="dash-progress-fill" style={{ width: '65%' }}></div>
-              </div>
-            </div>
-          </div>
-
-          <div className="dash-user-badge" onClick={() => setActiveTab('profile')} style={{ cursor: 'pointer' }} title="View & Edit Profile">
-            <div className="dash-avatar-circle" style={{ overflow: 'hidden' }}>
-              {user.avatarUrl ? (
-                <img src={user.avatarUrl} alt={user.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-              ) : (
-                user.name.charAt(0).toUpperCase()
-              )}
-            </div>
-            <div className="dash-user-info">
-              <div className="dash-user-name">{user.name}</div>
-              <div className="dash-user-role">{user.role || 'Bride'} &bull; Nairobi</div>
-            </div>
-          </div>
-        </header>
-
         {copyFeedback && (
           <div className="dash-alert-toast">
             ✓ {copyFeedback}
           </div>
         )}
 
-        {/* 4 STAT CARDS (matches Screenshot 33) */}
-        <section className="dash-stats-grid">
-          <div className="dash-stat-card">
-            <div className="dash-stat-icon-wrap icon-gold">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <rect x="2" y="6" width="20" height="12" rx="2" />
-                <circle cx="12" cy="12" r="2" />
-                <path d="M6 12h.01M18 12h.01" />
-              </svg>
-            </div>
-            <div className="dash-stat-content">
-              <div className="dash-stat-label">Total Budget</div>
-              <div className="dash-stat-value">$45,200</div>
-            </div>
-          </div>
-
-          <div className="dash-stat-card">
-            <div className="dash-stat-icon-wrap icon-blue">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <path d="M16 10a4 4 0 0 1-8 0" />
-              </svg>
-            </div>
-            <div className="dash-stat-content">
-              <div className="dash-stat-label">Booked Salons & Vendors</div>
-              <div className="dash-stat-value">12</div>
-            </div>
-          </div>
-
-          <div className="dash-stat-card">
-            <div className="dash-stat-icon-wrap icon-gray">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <circle cx="12" cy="12" r="10" />
-                <polyline points="12 6 12 12 16 14" />
-              </svg>
-            </div>
-            <div className="dash-stat-content">
-              <div className="dash-stat-label">Pending Tasks</div>
-              <div className="dash-stat-value">08</div>
-            </div>
-          </div>
-
-          <div className="dash-stat-card">
-            <div className="dash-stat-icon-wrap icon-green">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </div>
-            <div className="dash-stat-content">
-              <div className="dash-stat-label">Guest Count &bull; Confirmed</div>
-              <div className="dash-stat-value">{attendingCount} / {attendingCount + awaitingCount}</div>
-            </div>
-          </div>
-        </section>
-
-        {/* TAB 1: INVITATION CARDS (requested by user) */}
+        {/* TAB 1: AESTHETIC & COLORFUL INVITATIONS SUITE */}
         {activeTab === 'invitations' && (
-          <section className="dash-section">
-            <div className="dash-section-header">
-              <div>
-                <h2 className="dash-section-title">Invitation Cards Suite</h2>
-                <p className="dash-section-subtitle">Bridal shower, invites & guest list.</p>
-              </div>
-              <div className="dash-subtabs">
-                <button
-                  className={`dash-subtab-btn ${invitationSubTab === 'all' ? 'active' : ''}`}
-                  onClick={() => setInvitationSubTab('all')}
-                >
-                  All Cards
-                </button>
-                <button
-                  className={`dash-subtab-btn ${invitationSubTab === 'shower' ? 'active' : ''}`}
-                  onClick={() => setInvitationSubTab('shower')}
-                >
-                  Bridal Shower
-                </button>
-                <button
-                  className={`dash-subtab-btn ${invitationSubTab === 'wedding' ? 'active' : ''}`}
-                  onClick={() => setInvitationSubTab('wedding')}
-                >
-                  Wedding Card
-                </button>
-                <button
-                  className={`dash-subtab-btn ${invitationSubTab === 'rsvp' ? 'active' : ''}`}
-                  onClick={() => setInvitationSubTab('rsvp')}
-                >
-                  RSVP Tracker
-                </button>
-              </div>
-            </div>
-
-            <div className="dash-cards-grid">
-              {/* Card 1: Bridal Shower Invitation */}
-              {(invitationSubTab === 'all' || invitationSubTab === 'shower') && (
-                <div className="invite-preview-card">
-                  <div className="invite-card-top-accent invite-shower-accent">
-                    <span className="invite-type-tag">BRIDAL SHOWER INVITATION</span>
-                  </div>
-                  <div className="invite-card-body">
-                    <div className="invite-floral-icon">
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-accent-gold)" strokeWidth="1.6">
-                        <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2z" />
-                        <path d="M12 8c-2.2 0-4 1.8-4 4s1.8 4 4 4 4-1.8 4-4-1.8-4-4-4z" />
-                      </svg>
-                    </div>
-                    <div className="invite-headline">Champagne & Pearls Bridal Shower</div>
-                    <div className="invite-honoree">In honor of {firstName}</div>
-                    <div className="invite-details-list">
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
-                        <span>Saturday, 14 November 2026 &bull; 2:00 PM</span>
-                      </div>
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>
-                        <span>Karen Country Club &bull; Nairobi, Kenya</span>
-                      </div>
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
-                        <span>Dress Code: Soft Blush & Pearls</span>
-                      </div>
-                    </div>
-
-                    <div className="invite-actions">
-                      <button className="dash-gold-btn" onClick={() => handleCopyLink('Bridal Shower')}>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-                        <span>Copy Share Link</span>
-                      </button>
-                      <button className="dash-clean-btn" onClick={() => handleCopyLink('Bridal Shower Digital')}>
-                        <span>Preview Card</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Card 2: Official Wedding Invitation */}
-              {(invitationSubTab === 'all' || invitationSubTab === 'wedding') && (
-                <div className="invite-preview-card">
-                  <div className="invite-card-top-accent invite-wedding-accent">
-                    <span className="invite-type-tag">OFFICIAL WEDDING INVITATION</span>
-                  </div>
-                  <div className="invite-card-body">
-                    <div className="invite-floral-icon">
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-dark)" strokeWidth="1.6">
-                        <circle cx="9" cy="12" r="6" />
-                        <circle cx="15" cy="12" r="6" />
-                      </svg>
-                    </div>
-                    <div className="invite-headline">The Wedding of {firstName} &amp; Partner</div>
-                    <div className="invite-honoree">Together with their families</div>
-                    <div className="invite-details-list">
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
-                        <span>Saturday, 12 December 2026 &bull; 11:00 AM</span>
-                      </div>
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>
-                        <span>Karen Blixen Coffee Garden &bull; Nairobi, Kenya</span>
-                      </div>
-                      <div className="invite-detail-item">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" /><polyline points="22,6 12,13 2,6" /></svg>
-                        <span>RSVP by 15 November 2026</span>
-                      </div>
-                    </div>
-
-                    <div className="invite-actions">
-                      <button className="dash-gold-btn" onClick={() => handleCopyLink('Wedding Card')}>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-                        <span>Copy Share Link</span>
-                      </button>
-                      <button className="dash-clean-btn" onClick={() => handleCopyLink('Digital RSVP Link')}>
-                        <span>Preview Card</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* RSVP Tracker Section */}
-            {(invitationSubTab === 'all' || invitationSubTab === 'rsvp') && (
-              <div className="dash-rsvp-box">
-                <div className="dash-rsvp-header">
-                  <div>
-                    <h3 className="dash-sub-title">Live RSVP Responses</h3>
-                    <p className="dash-sub-text">Track attending guests for Bridal Shower &amp; Wedding Day.</p>
-                  </div>
-                  <form onSubmit={handleAddGuest} className="dash-add-guest-form">
-                    <input
-                      type="text"
-                      placeholder="Add guest name..."
-                      value={newGuestName}
-                      onChange={(e) => setNewGuestName(e.target.value)}
-                      className="dash-input"
-                    />
-                    <select
-                      value={newGuestEvent}
-                      onChange={(e) => setNewGuestEvent(e.target.value as any)}
-                      className="dash-select"
-                    >
-                      <option value="Wedding">Wedding</option>
-                      <option value="Bridal Shower">Bridal Shower</option>
-                      <option value="Both">Both Events</option>
-                    </select>
-                    <button type="submit" className="dash-gold-btn">
-                      + Add Guest
-                    </button>
-                  </form>
-                </div>
-
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Guest Name</th>
-                        <th>Party Size</th>
-                        <th>Event</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {guests.map((g) => (
-                        <tr key={g.id}>
-                          <td style={{ fontWeight: 500, color: 'var(--color-dark)' }}>{g.name}</td>
-                          <td>{g.party}</td>
-                          <td>
-                            <span className="dash-tag-event">{g.event}</span>
-                          </td>
-                          <td>
-                            <span className={`dash-status-pill status-${g.status.toLowerCase()}`}>
-                              {g.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </section>
+          <InvitationsSuite
+            firstName={firstName}
+            partnerName={profilePartner}
+            weddingDate={profileWeddingDate}
+            venue={profileVenue}
+            guests={guests}
+            onAddGuest={handleAddGuestRsvp}
+            onUpdateGuestStatus={handleUpdateGuestStatus}
+            onDeleteGuest={handleDeleteGuestRsvp}
+            onToast={showNotice}
+          />
         )}
 
-        {/* TAB: DASHBOARD (Overview - Matches Screenshot 33 Recommended Vendors + Schedule + Budget) */}
+        {/* TAB: DASHBOARD (Simple, Editorial, Well-Arranged Overview) */}
         {activeTab === 'dashboard' && (
           <>
-            {/* Quick Invitation Shortcut Banner */}
-            <div className="dash-invite-banner" onClick={() => setActiveTab('invitations')}>
-              <div className="dash-invite-banner-left">
-                <div className="dash-sparkle-icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                  </svg>
+            {/* Clean Editorial Header */}
+            <header className="dash-header">
+              <div>
+                <div className="dash-header-kicker">
+                  {user.weddingDate || '12 December 2026'} &middot; {user.venue || 'Nairobi'}
                 </div>
-                <div>
-                  <div className="dash-invite-banner-title">Digital Invitations &amp; RSVP Live</div>
-                  <div className="dash-invite-banner-desc">Manage your Bridal Shower &amp; Wedding invitation cards with guest response tracking.</div>
+                <h1 className="dash-welcome">Welcome back, {firstName}</h1>
+              </div>
+
+              <div className="dash-header-right">
+                <div className="dash-progress-wrap">
+                  <div className="dash-progress-labels">
+                    <span>120 days left</span>
+                    <span className="dash-progress-complete">65% complete</span>
+                  </div>
+                  <div className="dash-progress-bar">
+                    <div className="dash-progress-fill" style={{ width: '65%' }}></div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="dash-user-badge"
+                  onClick={() => handleSelectTab('profile')}
+                  title="View & Edit Profile"
+                >
+                  <div className="dash-avatar-circle" style={{ overflow: 'hidden' }}>
+                    {user.avatarUrl ? (
+                      <img src={user.avatarUrl} alt={user.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    ) : (
+                      user.name.charAt(0).toUpperCase()
+                    )}
+                  </div>
+                  <div>
+                    <div className="dash-user-name">{user.name}</div>
+                    <div className="dash-user-role">{user.role || 'Bride'} &middot; Nairobi</div>
+                  </div>
+                </button>
+              </div>
+            </header>
+
+            {/* Unified 4-Metric Hairline Strip */}
+            <section className="dash-kpi-strip" aria-label="Wedding summary metrics">
+              <button type="button" className="dash-kpi-cell" onClick={() => handleSelectTab('budget')}>
+                <div className="dash-stat-label">Total Budget</div>
+                <div className="dash-stat-value">${Math.round(targetBudget).toLocaleString()}</div>
+                <div className="dash-stat-sub dash-stat-sub-green">${Math.round(totalBudgetPaid).toLocaleString()} paid</div>
+              </button>
+
+              <button type="button" className="dash-kpi-cell" onClick={() => handleSelectTab('vendors')}>
+                <div className="dash-stat-label">Booked Salons &amp; Vendors</div>
+                <div className="dash-stat-value">12</div>
+                <div className="dash-stat-sub">{ALL_VENDORS.length} curated partners</div>
+              </button>
+
+              <button type="button" className="dash-kpi-cell" onClick={() => handleSelectTab('schedule')}>
+                <div className="dash-stat-label">Pending Tasks</div>
+                <div className="dash-stat-value">{String(pendingMilestoneCount).padStart(2, '0')}</div>
+                <div className="dash-stat-sub">Next: {milestones.find((m) => !m.completed)?.title.split(' ').slice(0, 2).join(' ') || 'All done'}</div>
+              </button>
+
+              <button type="button" className="dash-kpi-cell" onClick={() => handleSelectTab('invitations')}>
+                <div className="dash-stat-label">Confirmed Guests</div>
+                <div className="dash-stat-value">{attendingCount} / {attendingCount + awaitingCount}</div>
+                <div className="dash-stat-sub dash-stat-sub-green">RSVP live tracker</div>
+              </button>
+            </section>
+
+            {/* Clean Invitation Shortcut Strip */}
+            <div className="dash-invite-strip" onClick={() => handleSelectTab('invitations')}>
+              <div>
+                <div style={{ fontSize: '14px', fontWeight: 600, color: '#1A202C' }}>
+                  Digital Invitations &amp; RSVP Tracker
+                </div>
+                <div style={{ fontSize: '12px', color: '#718096', marginTop: '2px' }}>
+                  Manage your Bridal Shower &amp; Wedding invitation cards and guest responses.
                 </div>
               </div>
-              <button className="dash-clean-btn">
-                <span>View Cards &rarr;</span>
+              <button type="button" className="dash-clean-btn">
+                View Cards &rarr;
               </button>
             </div>
 
-            {/* Recommended Vendors (8) (matches Screenshot 33) */}
-            <section className="dash-section">
+            {/* 2-Column Workspace: Budget Tracker (with Pie Chart) & Schedule */}
+            <div className="dash-overview-grid">
+              {/* Budget Tracker with Pie Graph */}
+              <div className="dash-card-box" style={{ display: 'flex', flexDirection: 'column' }}>
+                <div className="dash-box-header">
+                  <h2 className="dash-box-title">Budget Tracker</h2>
+                  <button type="button" className="dash-link-more" onClick={() => handleSelectTab('budget')}>
+                    Open Planner &rarr;
+                  </button>
+                </div>
+
+                <div className="dash-budget-split" style={{ margin: 'auto 0' }}>
+                  <div className="dash-donut-wrap">
+                    <div className="dash-donut-visual" style={{ background: pieGradient }}>
+                      <div className="dash-donut-center">
+                        <span className="dash-donut-val">{budgetCommittedPct}%</span>
+                        <span className="dash-donut-sub">Committed</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="dash-bar-row" style={{ flex: 1, minWidth: 0 }}>
+                    {topOverviewCategories.map((cat) => (
+                      <div key={cat.name} className="dash-bar-item">
+                        <div className="dash-bar-desc">
+                          <span>{cat.name}</span>
+                          <span>${Math.round(cat.allocated).toLocaleString()} &middot; {cat.pct}%</span>
+                        </div>
+                        <div className="dash-bar-track">
+                          <div className={`dash-bar-fill ${cat.colorClass}`} style={{ width: `${cat.pct}%` }}></div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Upcoming Schedule */}
+              <div className="dash-card-box" style={{ display: 'flex', flexDirection: 'column' }}>
+                <div className="dash-box-header">
+                  <h2 className="dash-box-title">Schedule</h2>
+                  <button type="button" className="dash-link-more" onClick={() => handleSelectTab('schedule')}>
+                    Full Calendar &rarr;
+                  </button>
+                </div>
+                <div className="dash-schedule-list" style={{ flexGrow: 1 }}>
+                  <div className="dash-schedule-item">
+                    <div className="dash-schedule-time">01:30 PM</div>
+                    <div>
+                      <div className="dash-schedule-name">Cake Tasting &amp; Veil Fitting</div>
+                      <div className="dash-schedule-type">Karen Atelier</div>
+                    </div>
+                  </div>
+                  <div className="dash-schedule-item">
+                    <div className="dash-schedule-time">09:00 AM</div>
+                    <div>
+                      <div className="dash-schedule-name">Floral Design &amp; Silhouette Review</div>
+                      <div className="dash-schedule-type">Westlands Suite</div>
+                    </div>
+                  </div>
+                  <div className="dash-schedule-item">
+                    <div className="dash-schedule-time">12 Dec 2026</div>
+                    <div>
+                      <div className="dash-schedule-name">Ceremony &amp; Reception</div>
+                      <div className="dash-schedule-type">{user.venue || 'Nairobi'}</div>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="dash-gold-btn btn-full"
+                  style={{ marginTop: '14px' }}
+                  onClick={onOpenBooking}
+                >
+                  Book Private Atelier Fitting
+                </button>
+              </div>
+            </div>
+
+            {/* Recommended Vendors */}
+            <section className="dash-section" style={{ marginBottom: 0 }}>
               <div className="dash-section-header">
                 <div>
-                  <h2 className="dash-section-title">Recommended Vendors (8)</h2>
-                  <p className="dash-section-subtitle">Private couture fitting suites and curated wedding professionals</p>
+                  <h2 className="dash-section-title">Recommended Vendors ({ALL_VENDORS.length})</h2>
                 </div>
-                <button className="dash-link-more" onClick={() => setActiveTab('vendors')}>
-                  Explore all &or;
+                <button type="button" className="dash-link-more" onClick={() => handleSelectTab('vendors')}>
+                  Explore all &rarr;
                 </button>
               </div>
 
-              <div className="dash-vendor-grid">
+              <div className="dash-vendor-grid-4">
                 {currentVendors.map((vendor) => (
                   <div key={vendor.id} className="dash-vendor-card">
-                    <div className="dash-vendor-img-wrap">
-                      <span className="dash-match-tag">{vendor.match}</span>
-                      <img
-                        src={vendor.image}
-                        alt={vendor.name}
-                        className="dash-vendor-img"
-                      />
-                    </div>
+                    <VendorCardImage src={vendor.image} alt={vendor.name} />
                     <div className="dash-vendor-body">
+                      <div className="dash-vendor-meta">
+                        {vendor.category} &middot; {vendor.location}
+                      </div>
                       <h3 className="dash-vendor-name">{vendor.name}</h3>
-                      <div className="dash-vendor-type">{vendor.category}</div>
-                      <div className="dash-vendor-price">{vendor.price} &bull; {vendor.location}</div>
+                      <div className="dash-vendor-price">{vendor.price}</div>
                       <button
                         type="button"
-                        className="dash-gold-btn btn-full"
+                        className="dash-clean-btn btn-full"
                         onClick={() => setSelectedVendor(vendor)}
                       >
                         View Profile
@@ -624,7 +1164,6 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                 ))}
               </div>
 
-              {/* Vendor Pagination matching Screenshot 33 */}
               <div className="dash-pagination">
                 <button
                   type="button"
@@ -634,7 +1173,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                 >
                   Previous
                 </button>
-                {[1, 2, 3].map((num) => (
+                {[1, 2].map((num) => (
                   <button
                     key={num}
                     type="button"
@@ -647,185 +1186,135 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                 <button
                   type="button"
                   className="dash-page-nav-btn"
-                  disabled={vendorPage === 3}
-                  onClick={() => setVendorPage((p) => Math.min(3, p + 1))}
+                  disabled={vendorPage === 2}
+                  onClick={() => setVendorPage((p) => Math.min(2, p + 1))}
                 >
                   Next
                 </button>
               </div>
             </section>
-
-            {/* Bottom Row: Budget Tracker & Schedule (matches Screenshot 33) */}
-            <div className="dash-bottom-grid">
-              {/* Budget Tracker */}
-              <div className="dash-card-box">
-                <div className="dash-box-header">
-                  <h3 className="dash-box-title">Budget Tracker</h3>
-                  <span className="dash-chart-icon">↗</span>
-                </div>
-                <div className="dash-donut-wrap">
-                  <div className="dash-donut-visual">
-                    <div className="dash-donut-center">
-                      <span className="dash-donut-val">65%</span>
-                      <span className="dash-donut-sub">Committed</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="dash-bar-row">
-                  <div className="dash-bar-item">
-                    <div className="dash-bar-desc">
-                      <span>Gowns &amp; Veil Couture</span>
-                      <span>45%</span>
-                    </div>
-                    <div className="dash-bar-track">
-                      <div className="dash-bar-fill bar-gold" style={{ width: '45%' }}></div>
-                    </div>
-                  </div>
-                  <div className="dash-bar-item">
-                    <div className="dash-bar-desc">
-                      <span>Venue &amp; Private Fitting</span>
-                      <span>30%</span>
-                    </div>
-                    <div className="dash-bar-track">
-                      <div className="dash-bar-fill bar-pink" style={{ width: '30%' }}></div>
-                    </div>
-                  </div>
-                  <div className="dash-bar-item">
-                    <div className="dash-bar-desc">
-                      <span>Invitations &amp; Decor</span>
-                      <span>55%</span>
-                    </div>
-                    <div className="dash-bar-track">
-                      <div className="dash-bar-fill bar-blue" style={{ width: '55%' }}></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Schedule */}
-              <div className="dash-card-box">
-                <div className="dash-box-header">
-                  <h3 className="dash-box-title">Schedule</h3>
-                  <button className="dash-dots-btn" onClick={onOpenBooking}>&vellip;</button>
-                </div>
-                <div className="dash-schedule-list">
-                  <div className="dash-schedule-item">
-                    <div className="dash-schedule-time">01:30 PM</div>
-                    <div className="dash-schedule-body">
-                      <div className="dash-schedule-name">&bull; Cake Tasting &amp; Veil Fitting</div>
-                      <div className="dash-schedule-type">Booking Reminder &bull; Karen Atelier</div>
-                    </div>
-                  </div>
-                  <div className="dash-schedule-item highlight">
-                    <div className="dash-schedule-time">08:00 PM</div>
-                    <div className="dash-schedule-body">
-                      <div className="dash-schedule-name">&bull; Grand Wedding Date</div>
-                      <div className="dash-schedule-type">Wedding Highlight &bull; Nairobi</div>
-                    </div>
-                  </div>
-                  <div className="dash-schedule-item">
-                    <div className="dash-schedule-time">09:00 AM</div>
-                    <div className="dash-schedule-body">
-                      <div className="dash-schedule-name">&bull; Floral Design &amp; Silhouette Review</div>
-                      <div className="dash-schedule-type">Atelier Appointment &bull; Westlands</div>
-                    </div>
-                  </div>
-                </div>
-                <button className="dash-gold-btn btn-full" style={{ marginTop: '20px' }} onClick={onOpenBooking}>
-                  Book Private Atelier Fitting
-                </button>
-              </div>
-            </div>
           </>
         )}
 
-        {/* TAB: FITTINGS / BOOKING */}
-        {activeTab === 'booking' && (
-          <section className="dash-section">
-            <div className="dash-section-header">
-              <div>
-                <h2 className="dash-section-title">Private Atelier Fittings</h2>
-                <p className="dash-section-subtitle">Dedicated appointments at Karen, Westlands, Gigiri, and Mombasa</p>
-              </div>
-              <button className="dash-gold-btn" onClick={onOpenBooking}>
-                + Book New Fitting
-              </button>
-            </div>
-            <div className="dash-card-box">
-              <div className="dash-schedule-item">
-                <div className="dash-schedule-time">Karen Atelier</div>
-                <div className="dash-schedule-body">
-                  <div className="dash-schedule-name">Private Silk Gown &amp; Veil Styling Session</div>
-                  <div className="dash-schedule-type">Karen Road, Nairobi &bull; Champagne Consultation Included</div>
-                </div>
-              </div>
-            </div>
-          </section>
+        {/* TAB: KENYA LUXURY HONEYMOON RESORTS */}
+        {activeTab === 'honeymoon' && (
+          <HoneymoonExplorer
+            onToast={showNotice}
+            onMessageConcierge={async (hotel: HoneymoonHotel, nights: number, isResident: boolean) => {
+              const rate = isResident ? hotel.residentRateUsd : hotel.nightlyRateUsd;
+              const threadId = await handleCreateOrOpenThread({
+                contactName: `${hotel.name} Concierge`,
+                contactRole: hotel.location,
+                avatarColor: '#059669',
+                avatarUrl: hotel.image,
+                initialGreeting: `Jambo ${firstName}! Welcome to ${hotel.name} in ${hotel.location}. Our ${nights}-night honeymoon package includes: ${hotel.honeymoonPerk}.`,
+              });
+              await handleSendChatMessage(threadId, {
+                type: 'image',
+                imageData: hotel.image,
+                text: `Hi! We would love to inquire about a ${nights}-night honeymoon stay (${isResident ? 'EA Resident' : 'International'} rate ~$${rate}/night) around ${profileWeddingDate}.`,
+              });
+              setActiveTab('messages');
+              showNotice(`Started chat with ${hotel.name} Concierge`);
+            }}
+            onAddBudgetEstimate={async (hotel: HoneymoonHotel, nights: number, totalCost: number) => {
+              await handleAddBudgetItem({
+                name: `Honeymoon · ${hotel.name} (${nights} nights)`,
+                category: 'Honeymoon',
+                unitPrice: Math.round(totalCost / nights),
+                quantity: nights,
+                spent: 0,
+              });
+              showNotice(`Added ${hotel.name} ($${totalCost.toLocaleString()}) to Budget Planner`);
+            }}
+          />
         )}
 
         {/* TAB: BUDGET */}
         {activeTab === 'budget' && (
-          <section className="dash-section">
-            <div className="dash-section-header">
-              <div>
-                <h2 className="dash-section-title">Wedding Budget Planner</h2>
-                <p className="dash-section-subtitle">Total estimated budget: $45,200</p>
-              </div>
-            </div>
-            <div className="dash-card-box">
-              <div className="dash-bar-row">
-                <div className="dash-bar-item">
-                  <div className="dash-bar-desc">
-                    <span>Haute Couture Gowns &amp; Veils</span>
-                    <span>$18,500</span>
-                  </div>
-                  <div className="dash-bar-track"><div className="dash-bar-fill bar-gold" style={{ width: '60%' }}></div></div>
-                </div>
-                <div className="dash-bar-item">
-                  <div className="dash-bar-desc">
-                    <span>Jewelry &amp; Heirloom Accessories</span>
-                    <span>$6,200</span>
-                  </div>
-                  <div className="dash-bar-track"><div className="dash-bar-fill bar-pink" style={{ width: '40%' }}></div></div>
-                </div>
-                <div className="dash-bar-item">
-                  <div className="dash-bar-desc">
-                    <span>Invitations &amp; Stationery</span>
-                    <span>$2,800</span>
-                  </div>
-                  <div className="dash-bar-track"><div className="dash-bar-fill bar-blue" style={{ width: '30%' }}></div></div>
-                </div>
-              </div>
-            </div>
-          </section>
+          <WeddingBudgetPlanner
+            targetBudget={targetBudget}
+            items={budgetItems}
+            onUpdateTargetBudget={handleUpdateTargetBudget}
+            onAddItem={handleAddBudgetItem}
+            onUpdateItem={handleUpdateBudgetItem}
+            onDeleteItem={handleDeleteBudgetItem}
+            onApplyCalculator={handleApplyCalculatorBudget}
+          />
         )}
 
-        {/* TAB: SCHEDULE */}
+        {/* TAB: SCHEDULE & TIMELINE (Interactive) */}
         {activeTab === 'schedule' && (
           <section className="dash-section">
             <div className="dash-section-header">
               <div>
                 <h2 className="dash-section-title">Calendar &amp; Timeline</h2>
-                <p className="dash-section-subtitle">Upcoming appointments &amp; key milestones</p>
+                <p className="dash-section-subtitle">Check off milestones and add upcoming appointments</p>
               </div>
-              <button className="dash-gold-btn" onClick={onOpenBooking}>
-                + Add Appointment
-              </button>
             </div>
-            <div className="dash-card-box">
-              <div className="dash-schedule-item">
-                <div className="dash-schedule-time">14 Nov 2026</div>
-                <div className="dash-schedule-body">
-                  <div className="dash-schedule-name">Bridal Shower &bull; Karen Country Club</div>
-                  <div className="dash-schedule-type">Champagne &amp; Pearls Reception</div>
-                </div>
-              </div>
-              <div className="dash-schedule-item highlight">
-                <div className="dash-schedule-time">12 Dec 2026</div>
-                <div className="dash-schedule-body">
-                  <div className="dash-schedule-name">Official Wedding Ceremony &bull; Nairobi</div>
-                  <div className="dash-schedule-type">Karen Blixen Gardens</div>
-                </div>
+
+            <div className="dash-card-box" style={{ marginBottom: '20px' }}>
+              <form onSubmit={handleAddMilestone} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '18px', paddingBottom: '16px', borderBottom: '1px solid #EDF2F7' }}>
+                <input
+                  type="text"
+                  placeholder="Milestone or appointment title..."
+                  value={newMilestoneTitle}
+                  onChange={(e) => setNewMilestoneTitle(e.target.value)}
+                  className="dash-input"
+                  style={{ flex: 2, minWidth: '180px' }}
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Date / Time (e.g. 20 Nov · 3 PM)"
+                  value={newMilestoneDate}
+                  onChange={(e) => setNewMilestoneDate(e.target.value)}
+                  className="dash-input"
+                  style={{ flex: 1, minWidth: '150px' }}
+                />
+                <input
+                  type="text"
+                  placeholder="Location"
+                  value={newMilestoneLocation}
+                  onChange={(e) => setNewMilestoneLocation(e.target.value)}
+                  className="dash-input"
+                  style={{ flex: 1, minWidth: '130px' }}
+                />
+                <button type="submit" className="dash-gold-btn">
+                  + Add Milestone
+                </button>
+              </form>
+
+              <div className="dash-schedule-list">
+                {milestones.map((m) => (
+                  <div key={m.id} className="dash-schedule-item" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1 }}>
+                      <input
+                        type="checkbox"
+                        checked={m.completed}
+                        onChange={() => handleToggleMilestone(m.id)}
+                        style={{ width: '16px', height: '16px', accentColor: '#059669', cursor: 'pointer' }}
+                        aria-label={`Mark ${m.title} complete`}
+                      />
+                      <div className="dash-schedule-time" style={{ textDecoration: m.completed ? 'line-through' : 'none', opacity: m.completed ? 0.5 : 1 }}>
+                        {m.date}
+                      </div>
+                      <div className="dash-schedule-body" style={{ opacity: m.completed ? 0.55 : 1 }}>
+                        <div className="dash-schedule-name" style={{ textDecoration: m.completed ? 'line-through' : 'none' }}>
+                          {m.title}
+                        </div>
+                        <div className="dash-schedule-type">{m.location}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="invite-remove-btn"
+                      onClick={() => handleDeleteMilestone(m.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           </section>
@@ -843,20 +1332,17 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
                 + Inquire Vendor
               </button>
             </div>
-            <div className="dash-vendor-grid">
+            <div className="dash-vendor-grid-4">
               {ALL_VENDORS.map((v) => (
                 <div key={v.id} className="dash-vendor-card">
-                  <div className="dash-vendor-img-wrap">
-                    <span className="dash-match-tag">{v.match}</span>
-                    <img src={v.image} alt={v.name} className="dash-vendor-img" />
-                  </div>
+                  <VendorCardImage src={v.image} alt={v.name} />
                   <div className="dash-vendor-body">
+                    <div className="dash-vendor-meta">{v.category} &middot; {v.location}</div>
                     <h3 className="dash-vendor-name">{v.name}</h3>
-                    <div className="dash-vendor-type">{v.category}</div>
-                    <div className="dash-vendor-price">{v.price} &bull; {v.location}</div>
+                    <div className="dash-vendor-price">{v.price} &middot; {v.match}</div>
                     <button
                       type="button"
-                      className="dash-gold-btn btn-full"
+                      className="dash-clean-btn btn-full"
                       onClick={() => setSelectedVendor(v)}
                     >
                       View Profile
@@ -868,67 +1354,109 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
           </section>
         )}
 
-        {/* TAB: MESSAGES */}
+        {/* TAB: MESSAGES (WhatsApp-Style Interactive Messenger with Photo Sharing) */}
         {activeTab === 'messages' && (
-          <section className="dash-section">
-            <div className="dash-section-header">
-              <div>
-                <h2 className="dash-section-title">Messages &amp; Atelier Concierge</h2>
-                <p className="dash-section-subtitle">Direct communication with your personal bridal stylists</p>
-              </div>
-            </div>
-            <div className="dash-card-box" style={{ padding: '24px' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start', paddingBottom: '16px', borderBottom: '1px solid #EDF2F7' }}>
-                  <div className="dash-avatar-circle" style={{ backgroundColor: '#C89D35', color: '#FFF' }}>E</div>
-                  <div>
-                    <div style={{ fontWeight: 600, color: '#1A202C', fontSize: '14px' }}>Elena Vance &bull; Lead Bridal Stylist</div>
-                    <div style={{ fontSize: '13px', color: '#4A5568', marginTop: '4px' }}>
-                      "Your silk tulle veil has arrived from our Paris atelier! We have scheduled it for your private tasting fitting on Saturday."
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#A0AEC0', marginTop: '6px' }}>Yesterday at 3:45 PM</div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
-                  <div className="dash-avatar-circle" style={{ backgroundColor: '#4A5568', color: '#FFF' }}>C</div>
-                  <div>
-                    <div style={{ fontWeight: 600, color: '#1A202C', fontSize: '14px' }}>Karen Concierge Desk</div>
-                    <div style={{ fontSize: '13px', color: '#4A5568', marginTop: '4px' }}>
-                      "Champagne consultation confirmed for 2 guests. We look forward to welcoming you."
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#A0AEC0', marginTop: '6px' }}>2 days ago</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
+          <WhatsAppMessenger
+            currentUserName={user.name}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            directory={directoryUsers}
+            onSelectThread={handleSelectChatThread}
+            onSendMessage={handleSendChatMessage}
+            onCreateThread={async (contact) => {
+              await handleCreateOrOpenThread(contact);
+            }}
+            onDeleteMessage={handleDeleteChatMessage}
+            onToast={showNotice}
+          />
         )}
 
-        {/* TAB: SETTING */}
+        {/* TAB: SETTING (Interactive Editable Preferences) */}
         {activeTab === 'setting' && (
           <section className="dash-section">
             <div className="dash-section-header">
               <div>
                 <h2 className="dash-section-title">Wedding Settings</h2>
-                <p className="dash-section-subtitle">Manage wedding countdown, venue, and notification preferences</p>
+                <p className="dash-section-subtitle">Edit wedding date, ceremony venue, and notification preferences</p>
               </div>
             </div>
-            <div className="dash-card-box" style={{ padding: '24px', maxWidth: '640px' }}>
+            <form onSubmit={handleSaveSettings} className="dash-card-box" style={{ padding: '26px', maxWidth: '640px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px', textTransform: 'uppercase' }}>Wedding Date</label>
-                  <input type="text" readOnly value="12 December 2026" className="dash-input" style={{ width: '100%' }} />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px' }}>Wedding Date</label>
+                    <input
+                      type="text"
+                      value={profileWeddingDate}
+                      onChange={(e) => setProfileWeddingDate(e.target.value)}
+                      className="dash-input"
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px' }}>Partner&apos;s Name</label>
+                    <input
+                      type="text"
+                      value={profilePartner}
+                      onChange={(e) => setProfilePartner(e.target.value)}
+                      className="dash-input"
+                      style={{ width: '100%' }}
+                    />
+                  </div>
                 </div>
+
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px', textTransform: 'uppercase' }}>Ceremony Venue</label>
-                  <input type="text" readOnly value="Karen Blixen Coffee Garden &bull; Nairobi" className="dash-input" style={{ width: '100%' }} />
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px' }}>Ceremony Venue</label>
+                  <input
+                    type="text"
+                    value={profileVenue}
+                    onChange={(e) => setProfileVenue(e.target.value)}
+                    className="dash-input"
+                    style={{ width: '100%' }}
+                  />
                 </div>
+
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px', textTransform: 'uppercase' }}>Guest Capacity</label>
-                  <input type="text" readOnly value="184 Guests" className="dash-input" style={{ width: '100%' }} />
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#4A5568', marginBottom: '6px' }}>Target Guest Capacity</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={1000}
+                    value={settingCapacity}
+                    onChange={(e) => setSettingCapacity(e.target.value)}
+                    className="dash-input"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '6px', borderTop: '1px solid #EDF2F7' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={settingRsvpNotify}
+                      onChange={(e) => setSettingRsvpNotify(e.target.checked)}
+                      style={{ accentColor: '#059669', width: '16px', height: '16px' }}
+                    />
+                    <span>Notify me immediately when guests submit RSVPs</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#2D3748', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={settingFittingRemind}
+                      onChange={(e) => setSettingFittingRemind(e.target.checked)}
+                      style={{ accentColor: '#059669', width: '16px', height: '16px' }}
+                    />
+                    <span>Send SMS &amp; email reminders 24 hours before private fittings</span>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button type="submit" className="dash-gold-btn">
+                    Save Preferences
+                  </button>
                 </div>
               </div>
-            </div>
+            </form>
           </section>
         )}
 
@@ -944,7 +1472,7 @@ export const AccountDashboard: React.FC<AccountDashboardProps> = ({
 
             <div className="dash-card-box" style={{ padding: '32px 28px', maxWidth: '640px' }}>
               {saveSuccess && (
-                <div style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', color: '#166534', padding: '10px 16px', borderRadius: '8px', fontSize: '13px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', color: '#059669', padding: '10px 16px', borderRadius: '8px', fontSize: '13px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>
                   <span>Profile and photo updated successfully!</span>
                 </div>

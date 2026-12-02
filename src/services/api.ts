@@ -1,4 +1,4 @@
-import { UserProfile } from '../types';
+import { UserProfile, BudgetItem } from '../types';
 
 const TOKEN_KEY = 'aura_auth_token';
 
@@ -183,3 +183,219 @@ export async function apiUpdateRsvpStatus(id: string, status: string): Promise<a
   const body = await res.json();
   return body.rsvp;
 }
+
+// Budget API
+export async function apiGetBudget(): Promise<{ targetBudget: number; items: BudgetItem[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch('/api/user/budget', {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function apiUpdateTargetBudget(targetBudget: number): Promise<number | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch('/api/user/budget/target', {
+    method: 'PUT',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ targetBudget }),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.targetBudget;
+}
+
+export async function apiAddBudgetItem(item: {
+  name: string;
+  category: string;
+  unitPrice: number;
+  quantity: number;
+  spent?: number;
+  status?: string;
+}): Promise<BudgetItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch('/api/user/budget/items', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(item),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.item;
+}
+
+export async function apiUpdateBudgetItem(
+  id: string,
+  updates: Partial<{ name: string; category: string; unitPrice: number; quantity: number; spent: number; status: string }>
+): Promise<BudgetItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch(`/api/user/budget/items/${id}`, {
+    method: 'PUT',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.item;
+}
+
+export async function apiDeleteBudgetItem(id: string): Promise<boolean> {
+  const token = getStoredToken();
+  if (!token) return false;
+
+  const res = await fetch(`/api/user/budget/items/${id}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  return res.ok;
+}
+
+export async function apiApplyCalculatorBudget(
+  targetBudget: number,
+  items: Array<{ name: string; category: string; unitPrice: number; quantity: number }>
+): Promise<{ targetBudget: number; items: BudgetItem[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch('/api/user/budget/apply-calculator', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ targetBudget, items }),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+// Messaging API (WhatsApp-style Web 2.0 real-time persistence)
+export interface ChatMessageItem {
+  id: string;
+  threadId?: string;
+  sender: 'me' | 'them';
+  senderName?: string;
+  type: 'text' | 'image';
+  text: string;
+  imageData?: string;
+  replyTo?: { sender: string; text: string };
+  time: string;
+  status?: 'sent' | 'delivered' | 'read';
+}
+
+export interface ChatThreadItem {
+  id: string;
+  peerUserId?: string;
+  peerEmail?: string;
+  contact: string;
+  role: string;
+  initial: string;
+  color: string;
+  avatarUrl?: string;
+  statusText?: string;
+  unreadCount?: number;
+  messages: ChatMessageItem[];
+}
+
+export interface DirectoryUser {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  avatarUrl?: string;
+}
+
+export async function apiGetMessages(): Promise<{ threads: ChatThreadItem[]; directory: DirectoryUser[] } | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  try {
+    const res = await fetch('/api/user/messages', {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function apiCreateOrGetThread(data: {
+  peerUserId?: string;
+  peerEmail?: string;
+  contactName: string;
+  contactRole?: string;
+  avatarColor?: string;
+  avatarUrl?: string;
+  initialGreeting?: string;
+}): Promise<ChatThreadItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch('/api/user/messages/threads', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.thread || null;
+}
+
+export async function apiSendMessage(
+  threadId: string,
+  payload: {
+    type?: 'text' | 'image';
+    text?: string;
+    imageData?: string;
+    replyTo?: { sender: string; text: string };
+    timeLabel?: string;
+  }
+): Promise<ChatMessageItem | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const res = await fetch(`/api/user/messages/threads/${threadId}/send`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return body.message || null;
+}
+
+export async function apiMarkThreadRead(threadId: string): Promise<void> {
+  const token = getStoredToken();
+  if (!token) return;
+  try {
+    await fetch(`/api/user/messages/threads/${threadId}/read`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+  } catch {}
+}
+
+export async function apiDeleteChatMessage(threadId: string, msgId: string): Promise<boolean> {
+  const token = getStoredToken();
+  if (!token) return false;
+  const res = await fetch(`/api/user/messages/threads/${threadId}/messages/${msgId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  return res.ok;
+}
+
+

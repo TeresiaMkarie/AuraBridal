@@ -58,4 +58,15 @@ export interface UserProfile {
   venue?: string;
 }
 
+export interface BudgetItem {
+  id: string;
+  name: string;
+  category: string;
+  unitPrice: number;
+  quantity: number;
+  allocated: number;
+  spent: number;
+  status: 'Pending' | 'Deposit' | 'Paid';
+}
+
 

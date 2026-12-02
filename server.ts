@@ -15,6 +15,18 @@ import {
   addUserRsvp,
   deleteUserRsvp,
   updateRsvpStatus,
+  getUserBudget,
+  updateUserTargetBudget,
+  addUserBudgetItem,
+  updateUserBudgetItem,
+  deleteUserBudgetItem,
+  replaceUserBudgetFromEstimate,
+  getUserChatThreads,
+  listDirectoryUsers,
+  createOrGetChatThread,
+  sendChatMessage,
+  markThreadRead,
+  deleteChatMessage,
 } from './src/server/db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -199,6 +211,154 @@ app.patch('/api/user/rsvps/:id/status', requireAuth, (req: AuthenticatedRequest,
     return res.json({ rsvp });
   } catch (error: any) {
     return res.status(500).json({ error: 'Failed to update RSVP status' });
+  }
+});
+
+// ================= BUDGET PLANNER ROUTES =================
+
+app.get('/api/user/budget', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const budget = getUserBudget(req.userId!);
+    return res.json(budget);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to load wedding budget' });
+  }
+});
+
+app.put('/api/user/budget/target', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { targetBudget } = req.body;
+    const updated = updateUserTargetBudget(req.userId!, Number(targetBudget));
+    return res.json({ targetBudget: updated });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to update target budget' });
+  }
+});
+
+app.post('/api/user/budget/items', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { name, category, unitPrice, quantity, spent, status } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Item name is required' });
+    }
+    const item = addUserBudgetItem(req.userId!, {
+      name: String(name),
+      category: String(category || 'Other'),
+      unitPrice: Number(unitPrice || 0),
+      quantity: Number(quantity || 1),
+      spent: Number(spent || 0),
+      status,
+    });
+    return res.status(201).json({ item });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to add budget item' });
+  }
+});
+
+app.put('/api/user/budget/items/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const item = updateUserBudgetItem(req.userId!, req.params.id, req.body);
+    if (!item) {
+      return res.status(404).json({ error: 'Budget item not found' });
+    }
+    return res.json({ item });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to update budget item' });
+  }
+});
+
+app.delete('/api/user/budget/items/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    deleteUserBudgetItem(req.userId!, req.params.id);
+    return res.json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to delete budget item' });
+  }
+});
+
+app.post('/api/user/budget/apply-calculator', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { targetBudget, items } = req.body;
+    if (!Array.isArray(items)) {
+      return res.status(400).json({ error: 'Invalid calculator items' });
+    }
+    const result = replaceUserBudgetFromEstimate(req.userId!, Number(targetBudget || 0), items);
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to apply calculated budget' });
+  }
+});
+
+// ================= WHATSAPP-STYLE MESSAGING ROUTES =================
+
+app.get('/api/user/messages', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const threads = getUserChatThreads(req.userId!);
+    const directory = listDirectoryUsers(req.userId!);
+    return res.json({ threads, directory });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to load messages' });
+  }
+});
+
+app.post('/api/user/messages/threads', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { peerUserId, peerEmail, contactName, contactRole, avatarColor, avatarUrl, initialGreeting } = req.body;
+    if (!contactName || !String(contactName).trim()) {
+      return res.status(400).json({ error: 'Contact name is required' });
+    }
+    const thread = createOrGetChatThread(req.userId!, {
+      peerUserId,
+      peerEmail,
+      contactName: String(contactName),
+      contactRole,
+      avatarColor,
+      avatarUrl,
+      initialGreeting,
+    });
+    return res.status(201).json({ thread });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to start conversation' });
+  }
+});
+
+app.post('/api/user/messages/threads/:threadId/send', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { type, text, imageData, replyTo, timeLabel } = req.body;
+    if ((!text || !String(text).trim()) && !imageData) {
+      return res.status(400).json({ error: 'Message text or photo is required' });
+    }
+    const message = sendChatMessage(req.userId!, req.params.threadId, {
+      type: type === 'image' ? 'image' : 'text',
+      text: text ? String(text) : '',
+      imageData,
+      replyTo,
+      timeLabel,
+    });
+    if (!message) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    return res.status(201).json({ message });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to send message' });
+  }
+});
+
+app.post('/api/user/messages/threads/:threadId/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    markThreadRead(req.userId!, req.params.threadId);
+    return res.json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to mark thread read' });
+  }
+});
+
+app.delete('/api/user/messages/threads/:threadId/messages/:msgId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    deleteChatMessage(req.userId!, req.params.threadId, req.params.msgId);
+    return res.json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Failed to delete message' });
   }
 });
 

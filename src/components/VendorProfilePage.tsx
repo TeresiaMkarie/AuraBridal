@@ -127,7 +127,7 @@ export const VendorProfilePage: React.FC<VendorProfilePageProps> = ({
             <img
               src={activePhoto}
               alt={vendor.name}
-              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 15%' }}
             />
             <span
               style={{

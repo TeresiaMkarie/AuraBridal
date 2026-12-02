@@ -107,7 +107,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               value={salon}
               onChange={(e) => setSalon(e.target.value)}
               required
-              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '2px' }}
+              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '8px' }}
             >
               <option value="Nairobi Flagship Atelier — Karen, Nairobi">
                 Nairobi Flagship Atelier &mdash; Karen, Nairobi
@@ -134,7 +134,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               placeholder="e.g. Wanjiku Kamau"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '2px' }}
+              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '8px' }}
             />
           </div>
 
@@ -149,7 +149,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 placeholder="wanjiku@example.co.ke"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '2px' }}
+                style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '8px' }}
               />
             </div>
             <div className="form-group" style={{ margin: 0 }}>
@@ -162,7 +162,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 placeholder="+254 712 345 678"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '2px' }}
+                style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '8px' }}
               />
             </div>
           </div>
@@ -189,7 +189,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 fontSize: '13px',
                 borderColor: dateError ? '#b91c1c' : 'var(--color-border)',
                 backgroundColor: dateError ? '#fef2f2' : undefined,
-                borderRadius: '2px',
+                borderRadius: '8px',
                 outline: 'none',
                 transition: 'border-color 0.2s, background-color 0.2s',
               }}
@@ -215,7 +215,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               placeholder="Preferred silhouettes or special requests"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '2px', resize: 'vertical' }}
+              style={{ width: '100%', padding: '10px 12px', fontSize: '13px', borderColor: 'var(--color-border)', borderRadius: '8px', resize: 'vertical' }}
             />
           </div>
 
